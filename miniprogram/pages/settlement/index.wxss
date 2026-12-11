@@ -1,0 +1,16 @@
+@import "../shared/workspace.wxss";
+
+.reward, .point {
+  margin-top: 16rpx;
+  font-size: 28rpx;
+  line-height: 1.5;
+}
+
+.reward {
+  display: block;
+  font-weight: 750;
+}
+
+.level {
+  flex: 0 0 auto;
+}

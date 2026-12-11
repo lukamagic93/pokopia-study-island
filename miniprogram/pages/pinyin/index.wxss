@@ -1,0 +1,9 @@
+@import "../shared/workspace.wxss";
+
+.hanzi {
+  display: block;
+  margin: 8rpx 0 12rpx;
+  color: #873e0d;
+  font-size: 82rpx;
+  font-weight: 800;
+}

@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "科学 · 探索实验站",
+  "usingComponents": {
+    "battle-stage": "../../components/battle-stage/index"
+  }
+}

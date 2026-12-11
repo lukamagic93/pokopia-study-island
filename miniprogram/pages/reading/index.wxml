@@ -1,0 +1,36 @@
+<view class="page-shell">
+  <view class="panel accent-chinese">
+    <text class="heading">树屋阅读舱</text>
+    <text class="caption">{{unitLabel}}</text>
+  </view>
+
+  <block wx:if="{{essay}}">
+    <view class="panel">
+      <text class="caption">写话范文</text>
+      <text class="section-title">{{essay.title}}</text>
+      <view class="body-text" wx:for="{{essay.paragraphs}}" wx:key="id"><text>{{item.before}}</text><text class="highlight">{{item.highlight}}</text><text>{{item.after}}</text></view>
+      <view class="feedback">
+        <text class="section-title">学着写一句</text>
+        <text class="body-text highlight">{{essay.imitablePoint.highlightText}}</text>
+        <text class="body-text">{{essay.imitablePoint.tip}}</text>
+      </view>
+    </view>
+    <view class="panel">
+      <text class="caption">原创故事</text>
+      <text class="section-title">{{story.title}}</text>
+      <text class="body-text" wx:for="{{story.paragraphs}}" wx:key="id">{{item.text}}</text>
+    </view>
+    <view class="panel">
+      <text class="section-title">读完想一想</text>
+      <text class="body-text">{{question}}</text>
+      <text class="caption" wx:if="{{rewardClaimed && !answered}}">本篇故事的奖励已领取</text>
+      <button wx:for="{{options}}" wx:key="id" class="action choice {{feedback.optionId === item.id ? 'selected' : ''}}"
+        disabled="{{answered}}" data-option="{{item.id}}" bindtap="answerStory">{{item.label}}</button>
+      <view wx:if="{{feedback}}" class="feedback {{answered ? 'feedback-good' : ''}}">
+        <text class="body-text">{{feedback.message}}</text>
+        <text class="caption" wx:if="{{feedback.reward}}">{{feedback.reward}}</text>
+      </view>
+    </view>
+  </block>
+  <view class="panel" wx:else><text class="body-text">今天暂无树屋阅读内容。</text></view>
+</view>

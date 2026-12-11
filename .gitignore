@@ -1,0 +1,8 @@
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+node_modules/
+*.blend1
+miniprogram/assets/art/v3_web_qa/_chrome_prof_*/
+

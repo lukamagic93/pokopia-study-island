@@ -1,0 +1,118 @@
+page {
+  background: #F2F8F7;
+  color: #163139;
+}
+
+.science-page {
+  padding: 24rpx 24rpx 48rpx;
+}
+
+.panel {
+  margin-top: 20rpx;
+  padding: 24rpx;
+  border-radius: 20rpx;
+  background: #FFF;
+}
+
+.overview {
+  background: #DDF5F3;
+}
+
+.eyebrow,
+.title,
+.unit,
+.text,
+.panel-title,
+.question {
+  display: block;
+}
+
+.eyebrow {
+  color: #055E62;
+  font-size: 24rpx;
+  font-weight: 700;
+}
+
+.title {
+  margin: 8rpx 0 12rpx;
+  font-size: 40rpx;
+  font-weight: 800;
+}
+
+.unit,
+.panel-title {
+  font-size: 30rpx;
+  font-weight: 700;
+}
+
+.text,
+.question {
+  margin-top: 8rpx;
+  font-size: 28rpx;
+  line-height: 1.5;
+}
+
+.question {
+  margin-bottom: 18rpx;
+  font-size: 34rpx;
+  font-weight: 700;
+}
+
+.progress {
+  margin-top: 20rpx;
+}
+
+.primary,
+.secondary,
+.choice {
+  margin-top: 14rpx;
+  padding: 16rpx 22rpx;
+  border-radius: 16rpx;
+  font-size: 28rpx;
+  line-height: 1.45;
+}
+
+.primary {
+  background: #087E83;
+  color: #FFF;
+}
+
+.secondary,
+.choice {
+  background: #EFF7F6;
+  color: #055E62;
+}
+
+.choice {
+  text-align: left;
+  white-space: normal;
+}
+
+.choice[disabled] {
+  color: #405A61;
+  background: #F2F6F5;
+}
+
+.choice.selected {
+  border: 2rpx solid #087E83;
+}
+
+.feedback {
+  margin-top: 18rpx;
+  padding: 16rpx;
+  border-left: 6rpx solid #087E83;
+  background: #EFF7F6;
+}
+
+.game-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16rpx;
+}
+
+.compact {
+  flex: 0 0 auto;
+  margin: 0;
+  font-size: 24rpx;
+}

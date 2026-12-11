@@ -1,0 +1,26 @@
+{
+  "name": "积木特工队 · 生态岛学习工作台",
+  "short_name": "积木特工队",
+  "description": "小学二年级 & 四年级 3D 生态岛闯关学习工作台（语数英科拼五科冒险 + 换装 + 温馨小屋）",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#9fd8ff",
+  "theme_color": "#52b6ff",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,81 @@
+<view class="page-shell mission-shell">
+  <view class="panel" wx:if="{{error}}">
+    <text class="body-text">{{error}}</text>
+    <button class="action primary" bindtap="saveAndExit">返回选科</button>
+  </view>
+  <block wx:elif="{{profile && subject}}">
+    <view class="row between mission-header">
+      <view>
+        <text class="section-title">{{subjectName}} · {{title}}</text>
+        <text class="caption">{{warmingUp ? '热身示范 · 不计分' : ('第 ' + questionNumber + ' / ' + questionTotal + ' 题' + (segmentLabel ? ' · ' + segmentLabel : ''))}}</text>
+      </view>
+      <button class="action small" bindtap="toggleMute">{{profile.soundMuted ? '音效关' : '音效开'}}</button>
+    </view>
+    <view class="action-row mission-tools">
+      <button class="action small" bindtap="toggleHelp">{{helpOpen ? '收起提示' : '怎么做'}}</button>
+      <button class="action small" bindtap="saveAndExit">保存并返回</button>
+    </view>
+
+    <view class="panel" wx:if="{{helpOpen}}">
+      <text class="section-title">本关知识卡</text>
+      <text class="body-text">先读题，选中一个答案，再点「装填发射」。</text>
+      <view wx:for="{{knowledgeCards}}" wx:key="id" class="knowledge-card">
+        <text class="section-title">{{item.title}}</text>
+        <text class="body-text" wx:for="{{item.bulletPoints}}" wx:for-item="point" wx:key="*this">{{point}}</text>
+      </view>
+    </view>
+
+    <battle-stage
+      subject="{{subject}}"
+      step-index="{{stepIndex}}"
+      total-steps="{{totalSteps}}"
+      equipped-gear="{{profile.equippedGear}}"
+      active-character="{{profile.activeCharacter}}"
+      command="{{canvasCommand}}"
+      muted="{{profile.soundMuted}}"
+      bind:animcomplete="onBattleAnimComplete"
+    />
+
+    <view class="panel question-panel" wx:if="{{question && phase !== 'SEGMENT_CHECKPOINT'}}">
+      <view class="question-text">
+        <block wx:for="{{question.tokens}}" wx:key="index">
+          <view wx:if="{{item.pinyin}}" class="ruby">
+            <text class="pinyin">{{item.pinyin}}</text><text>{{item.text}}</text>
+          </view>
+          <text wx:else>{{item.text}}</text>
+        </block>
+      </view>
+      <view wx:if="{{question.audioText}}" class="feedback" style="margin-bottom: 16rpx;">
+        <button class="action" bindtap="toggleAudioTranscript">
+          {{question.showAudioTranscript ? '🔊 收起语音提示卡' : '🔊 听题 / 查看语音提示卡'}}
+        </button>
+        <text wx:if="{{question.showAudioTranscript}}" class="body-text" style="display:block;margin-top:8rpx;">{{question.audioText}}</text>
+      </view>
+      <button wx:for="{{options}}" wx:key="id"
+        class="action choice {{selection === item.id ? 'selected' : ''}}"
+        data-option="{{item.id}}" disabled="{{!canAnswer || animating}}" bindtap="selectOption">{{item.label}}</button>
+
+      <view class="feedback {{phase === 'HIT_SUCCESS' ? 'feedback-good' : ''}}" wx:if="{{feedback}}">
+        <text class="section-title">{{feedback.title}}</text>
+        <text class="body-text">{{feedback.message}}</text>
+      </view>
+      <view class="feedback" wx:if="{{teammate}}">
+        <text class="section-title">{{teammate.prompt}}</text>
+        <text class="body-text" wx:for="{{teammate.steps}}" wx:key="*this">{{item}}</text>
+        <text class="body-text">{{teammate.answerSummary}}</text>
+      </view>
+
+      <view class="action-row" wx:if="{{warmingUp}}">
+        <button class="action primary" disabled="{{animating}}" bindtap="advanceDemo">{{demoAction}}</button>
+        <button class="action" bindtap="skipWarmup">跳过热身</button>
+      </view>
+      <button wx:elif="{{phase === 'WRONG_2_ALLY_DEMO'}}" class="action primary" disabled="{{animating}}" bindtap="retryAfterDemo">看懂了，再答这道题</button>
+      <button wx:elif="{{phase === 'HIT_SUCCESS'}}" class="action primary" disabled="{{animating}}" bindtap="nextQuestion">继续</button>
+      <button wx:elif="{{canAnswer}}" class="action primary" disabled="{{!selection || animating}}" bindtap="fire">装填发射</button>
+    </view>
+    <view class="panel question-panel" wx:elif="{{phase === 'SEGMENT_CHECKPOINT' || phase === 'SETTLEMENT'}}">
+      <text class="section-title">{{phase === 'SEGMENT_CHECKPOINT' ? '前 5 题已完成' : '本关已完成'}}</text>
+      <button class="action primary" bindtap="openSettlement">查看结算</button>
+    </view>
+  </block>
+</view>

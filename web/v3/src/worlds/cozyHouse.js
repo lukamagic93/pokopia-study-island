@@ -1,0 +1,842 @@
+/**
+ * Pokopia V3 3D Cozy House & Picnic Lounge (M4)
+ * - Warm sunlit indoor room (honey-wood floor, cream wainscot walls, sunny arched window)
+ * - Grid-snapped ZERO-CLIPPING furniture placement persisted to localStorage (all 12 M1 furniture GLBs!)
+ * - Free-roaming allies (Duck, Capybara, Pigeon, Penguin) hanging out & picnicking; clicking an ally makes them hop,
+ *   emit 3D pink hearts, and share a fun Grade-2 mini fact!
+ * - Wall wooden shelf automatically displays unlocked blind-box badges/trophies!
+ */
+import * as THREE from 'three';
+import { FURNITURE_CATALOG } from '../engine/assetManager.js';
+
+const HOUSE_STORAGE_KEY = 'pokopia_v3_house_layout_v1';
+const HOUSE_UNLOCKS_KEY = 'pokopia_v3_house_unlocks_v1';
+
+const STARTER_FREE_IDS = new Set([
+  'capy_rug',
+  'picnic_mat',
+  'wood_shelf',
+  'round_table',
+  'wood_chair',
+  'potted_plant',
+  'cozy_sofa',
+  'study_desk',
+  'star_lamp',
+  'macaron_stand',
+]);
+
+const DEFAULT_LAYOUT = [
+  { id: 'wood_shelf', gx: -3, gz: -3, rot: 0 },
+  { id: 'cozy_sofa', gx: 0, gz: -3, rot: 0 },
+  { id: 'study_desk', gx: 3, gz: -3, rot: 0 },
+  { id: 'star_lamp', gx: 4, gz: -1, rot: 0 },
+  { id: 'capy_rug', gx: 0, gz: 0, rot: 0 },
+  { id: 'round_table', gx: 0, gz: 0, rot: 0 },
+  { id: 'picnic_mat', gx: -2, gz: 1, rot: 0 },
+  { id: 'macaron_stand', gx: 2, gz: 0, rot: 0 },
+  { id: 'potted_plant', gx: 4, gz: 1, rot: 0 },
+];
+
+const GRADE2_FUN_FACTS = [
+  '小黄鸭冷知识：乘法其实就是“相同加数的简便运算”，3×4 就是 3 个 4 相加！',
+  '卡皮巴拉冷知识：j、q、x 见到小 ü 会礼貌地摘掉两点，但依然读 ü 哦！',
+  '企鹅领航员：把平纸折成波浪瓦楞形，承重能力能提升好几倍呢！',
+  '信鸽邮差：英语里问“你感觉怎么样？”可以说 How are you? 哦！',
+  '小秘密：磁铁只吸引铁、镍等磁性材料，不会吸木块和铝箔纸！',
+  '写话小锦囊：描写小动物时，写一写它的样子和动作，句子马上活起来！',
+];
+
+const GRADE4_FUN_FACTS = [
+  '小黄鸭冷知识：大数读法要从高位起，每四位分一级，万级读完加“万”字！',
+  '卡皮巴拉冷知识：三位数乘两位数，先用个位去乘，再用十位去乘，最后把积相加！',
+  '企鹅领航员：声音是由物体振动产生的，振动越快音调越高，振幅越大声音越响！',
+  '信鸽邮差：英语里介绍房间布局常用 There is / There are 句型哦！',
+  '小秘密：多音字看词义定读音，“薄雾”读 bó，“薄饼”读 báo！',
+  '古诗小锦囊：读古诗先抓画面和关键词，就能读懂诗人的心情啦！',
+];
+
+function createPinkHeart() {
+  const s = new THREE.Shape();
+  s.moveTo(0, 0);
+  s.bezierCurveTo(0, 0.14, -0.22, 0.22, -0.22, 0.06);
+  s.bezierCurveTo(-0.22, -0.08, 0, -0.18, 0, -0.26);
+  s.bezierCurveTo(0, -0.18, 0.22, -0.08, 0.22, 0.06);
+  s.bezierCurveTo(0.22, 0.22, 0, 0.14, 0, 0);
+  const geo = new THREE.ExtrudeGeometry(s, { depth: 0.06, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 2 });
+  geo.center();
+  return new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({ color: 0xff7da8, emissive: 0xff4b85, emissiveIntensity: 0.45, roughness: 0.35 })
+  );
+}
+
+export class CozyHouseWorld {
+  constructor(engine, assets, sound, callbacks = {}) {
+    this.engine = engine;
+    this.assets = assets;
+    this.sound = sound;
+    this.callbacks = callbacks;
+
+    this.group = new THREE.Group();
+    this.group.name = 'PokopiaCozyHouse';
+    this.group.visible = false;
+    this.active = false;
+
+    this.furnitureGroup = new THREE.Group();
+    this.trophyGroup = new THREE.Group();
+    this.group.add(this.furnitureGroup, this.trophyGroup);
+
+    this.placedItems = this._loadLayout();
+    this.historyStack = [];
+    this.unlockedIds = this._loadUnlocks();
+    this.selectedFurnId = null;
+    this.selectedPlacedItem = null; // Currently selected existing 3D furniture in the room (for move/rotate/remove!)
+    this.movingOrigin = null; // Original snapshot when relocating an existing item (restored on cancel!)
+    this.editMode = 'browse'; // 'browse' | 'place' | 'move' | 'remove'
+    this.placeRot = 0;
+
+    this.allies = [];
+    this.hearts = [];
+    this.raycaster = new THREE.Raycaster();
+    this.pointer = new THREE.Vector2();
+    this.factIdx = 0;
+  }
+
+  _loadUnlocks() {
+    const base = new Set(STARTER_FREE_IDS);
+    try {
+      const raw = localStorage.getItem(HOUSE_UNLOCKS_KEY);
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) arr.forEach((id) => base.add(id));
+      }
+    } catch (_e) {}
+    return base;
+  }
+
+  _saveUnlocks() {
+    try {
+      localStorage.setItem(HOUSE_UNLOCKS_KEY, JSON.stringify([...this.unlockedIds]));
+    } catch (_e) {}
+  }
+
+  isFurnitureUnlocked(id) {
+    return this.unlockedIds.has(id);
+  }
+
+  unlockFurniture(id) {
+    this.unlockedIds.add(id);
+    this._saveUnlocks();
+    this.sound.playSuccess();
+  }
+
+  setEditMode(mode) {
+    if (mode === 'remove') {
+      this.editMode = 'remove';
+      this.selectedFurnId = null;
+    } else if (mode === 'place' && this.selectedFurnId) {
+      this.editMode = 'place';
+    } else {
+      this.editMode = 'browse';
+      this.selectedFurnId = null;
+    }
+    if (this.cursorTile) {
+      this.cursorTile.visible = this.editMode !== 'browse';
+      this.cursorTile.material.color.setHex(this.editMode === 'remove' ? 0xff5a52 : 0xffb324);
+    }
+    this.sound.playPop();
+  }
+
+  async cancelSelection() {
+    // If cancelling an in-progress relocation, restore the item cleanly back to its original tile!
+    if (this.editMode === 'move' && this.movingOrigin) {
+      this.placedItems.push({ ...this.movingOrigin });
+      this.movingOrigin = null;
+      this._saveLayout();
+      await this._rebuildFurnitureMeshes();
+    }
+    this.editMode = 'browse';
+    this.selectedFurnId = null;
+    this.selectedPlacedItem = null;
+    if (this.cursorTile) this.cursorTile.visible = false;
+    if (this.selectionRing) this.selectionRing.visible = false;
+    this.sound.playPop();
+  }
+
+  selectPlacedItem(itemRef) {
+    this.selectedPlacedItem = itemRef;
+    this.selectedFurnId = null;
+    this.editMode = 'browse';
+    if (this.cursorTile) this.cursorTile.visible = false;
+    if (this.selectionRing && itemRef) {
+      this.selectionRing.position.set(itemRef.gx * 1.0, 0.04, itemRef.gz * 1.0);
+      this.selectionRing.visible = true;
+    }
+    this.sound.playPop();
+  }
+
+  async startMovingSelectedPlaced() {
+    if (!this.selectedPlacedItem) return false;
+    const idx = this.placedItems.indexOf(this.selectedPlacedItem);
+    if (idx < 0) return false;
+    this._pushHistory();
+    this.movingOrigin = { ...this.selectedPlacedItem };
+    this.selectedFurnId = this.selectedPlacedItem.id;
+    this.placeRot = this.selectedPlacedItem.rot || 0;
+    this.placedItems.splice(idx, 1);
+    this.selectedPlacedItem = null;
+    this.editMode = 'move';
+    if (this.selectionRing) this.selectionRing.visible = false;
+    if (this.cursorTile) {
+      this.cursorTile.visible = true;
+      this.cursorTile.material.color.setHex(0x22c55e);
+    }
+    await this._rebuildFurnitureMeshes();
+    this.sound.playPop();
+    return true;
+  }
+
+  async rotateSelectedPlacedInPlace() {
+    if (!this.selectedPlacedItem) return false;
+    const item = this.selectedPlacedItem;
+    const nextRot = ((item.rot || 0) + 1) % 4;
+    const cells = this._getFootprintCells(item.id, item.gx, item.gz, nextRot);
+    if (cells.some(([cx, cz]) => cx < -4 || cx > 4 || cz < -3 || cz > 3)) {
+      this.sound.playSoftHint();
+      return false;
+    }
+    this._pushHistory();
+    item.rot = nextRot;
+    this._saveLayout();
+    await this._rebuildFurnitureMeshes();
+    this.sound.playBrickSnap();
+    return true;
+  }
+
+  async removeSelectedPlaced() {
+    if (!this.selectedPlacedItem) return false;
+    const ok = await this.removePlacedItemRef(this.selectedPlacedItem);
+    this.selectedPlacedItem = null;
+    if (this.selectionRing) this.selectionRing.visible = false;
+    return ok;
+  }
+
+  _pushHistory() {
+    this.historyStack.push(this.placedItems.map((x) => ({ ...x })));
+    if (this.historyStack.length > 20) this.historyStack.shift();
+  }
+
+  canUndo() {
+    return this.historyStack.length > 0;
+  }
+
+  async undo() {
+    if (this.historyStack.length === 0) return false;
+    this.placedItems = this.historyStack.pop();
+    this._saveLayout();
+    await this._rebuildFurnitureMeshes();
+    this.sound.playPop();
+    return true;
+  }
+
+  _loadLayout() {
+    try {
+      const raw = localStorage.getItem(HOUSE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (_e) {}
+    return DEFAULT_LAYOUT.map((x) => ({ ...x }));
+  }
+
+  _saveLayout() {
+    try {
+      localStorage.setItem(HOUSE_STORAGE_KEY, JSON.stringify(this.placedItems));
+    } catch (_e) {}
+  }
+
+  async init() {
+    this._buildRoomShell();
+    await this._rebuildFurnitureMeshes();
+    await this._spawnHouseAllies();
+    this._bindInput();
+  }
+
+  _buildRoomShell() {
+    // Warm honey-oak parquet floor with subtle crisp grid tiles so kids clearly see placement squares!
+    const fc = document.createElement('canvas');
+    fc.width = 512;
+    fc.height = 512;
+    const fctx = fc.getContext('2d');
+    fctx.fillStyle = '#E8C592';
+    fctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 8; i++) {
+      fctx.fillStyle = i % 2 === 0 ? '#E4BE87' : '#ECCB9A';
+      fctx.fillRect(0, i * 64, 512, 64);
+      fctx.strokeStyle = 'rgba(165, 118, 66, 0.25)';
+      fctx.lineWidth = 2;
+      fctx.strokeRect(0, i * 64, 512, 64);
+    }
+    const floorTex = new THREE.CanvasTexture(fc);
+    floorTex.colorSpace = THREE.SRGBColorSpace;
+    floorTex.wrapS = THREE.RepeatWrapping;
+    floorTex.wrapT = THREE.RepeatWrapping;
+    floorTex.repeat.set(5, 4);
+
+    const floor = new THREE.Mesh(
+      new THREE.BoxGeometry(10.6, 0.35, 8.6),
+      new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.70 })
+    );
+    floor.position.set(0, -0.175, 0);
+    floor.receiveShadow = true;
+    this.group.add(floor);
+
+    // Subtle soft grid lines on floor so kids see exact zero-clipping snap tiles!
+    const gridHelper = new THREE.GridHelper(10, 10, 0xb88952, 0xcba16e);
+    gridHelper.position.y = 0.008;
+    gridHelper.material.opacity = 0.42;
+    gridHelper.material.transparent = true;
+    this.group.add(gridHelper);
+
+    // Cream warm back & left walls (Nintendo diorama cutaway!)
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.85 });
+    const wainscotMat = new THREE.MeshStandardMaterial({ color: 0xdca974, roughness: 0.68 });
+
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.6, 4.2, 0.3), wallMat);
+    backWall.position.set(0, 2.0, -4.15);
+    backWall.receiveShadow = true;
+    this.group.add(backWall);
+
+    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.05, 0.34), wainscotMat);
+    backTrim.position.set(0, 0.52, -4.13);
+    this.group.add(backTrim);
+
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.2, 8.6), wallMat);
+    leftWall.position.set(-5.15, 2.0, 0);
+    leftWall.receiveShadow = true;
+    this.group.add(leftWall);
+
+    const leftTrim = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.05, 8.6), wainscotMat);
+    leftTrim.position.set(-5.13, 0.52, 0);
+    this.group.add(leftTrim);
+
+    // Sunny Pokopia sky window with clouds, wooden mullions & cozy sill on back wall!
+    const winFrame = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 1.72, 0.16),
+      new THREE.MeshStandardMaterial({ color: 0xc28a53, roughness: 0.58 })
+    );
+    winFrame.position.set(0.0, 2.55, -3.98);
+    this.group.add(winFrame);
+
+    const wc = document.createElement('canvas');
+    wc.width = 256;
+    wc.height = 176;
+    const wctx = wc.getContext('2d');
+    const skyG = wctx.createLinearGradient(0, 0, 0, 176);
+    skyG.addColorStop(0, '#58BFFF');
+    skyG.addColorStop(1, '#DFF5FF');
+    wctx.fillStyle = skyG;
+    wctx.fillRect(0, 0, 256, 176);
+    wctx.fillStyle = '#FFFFFF';
+    wctx.beginPath();
+    wctx.arc(68, 72, 24, 0, Math.PI * 2);
+    wctx.arc(92, 66, 30, 0, Math.PI * 2);
+    wctx.arc(118, 74, 22, 0, Math.PI * 2);
+    wctx.arc(192, 108, 20, 0, Math.PI * 2);
+    wctx.arc(212, 104, 24, 0, Math.PI * 2);
+    wctx.fill();
+    wctx.fillStyle = '#FFE45E';
+    wctx.beginPath();
+    wctx.arc(208, 42, 22, 0, Math.PI * 2);
+    wctx.fill();
+    const winTex = new THREE.CanvasTexture(wc);
+    winTex.colorSpace = THREE.SRGBColorSpace;
+
+    const winGlass = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.04, 1.38),
+      new THREE.MeshBasicMaterial({ map: winTex })
+    );
+    winGlass.position.set(0.0, 2.55, -3.89);
+    this.group.add(winGlass);
+
+    // Wooden window cross mullions + cozy window sill
+    const mulMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.55 });
+    const mulV = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.42, 0.08), mulMat);
+    mulV.position.set(0, 2.55, -3.87);
+    const mulH = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.08, 0.08), mulMat);
+    mulH.position.set(0, 2.55, -3.87);
+    const sill = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.12, 0.32), new THREE.MeshStandardMaterial({ color: 0xd19860, roughness: 0.58 }));
+    sill.position.set(0, 1.66, -3.86);
+    this.group.add(mulV, mulH, sill);
+
+    // Cute framed Pokopia pastel island painting on left wall
+    const pc = document.createElement('canvas');
+    pc.width = 192;
+    pc.height = 144;
+    const pctx = pc.getContext('2d');
+    const pg = pctx.createLinearGradient(0, 0, 0, 144);
+    pg.addColorStop(0, '#BCE8FF');
+    pg.addColorStop(0.65, '#FFF3D1');
+    pg.addColorStop(1, '#98DA72');
+    pctx.fillStyle = pg;
+    pctx.fillRect(0, 0, 192, 144);
+    // Pastel rainbow arc
+    for (const [r, col] of [[68, '#FF8BA7'], [60, '#FFD166'], [52, '#7CD992'], [44, '#70C1FF']]) {
+      pctx.strokeStyle = col;
+      pctx.lineWidth = 7;
+      pctx.beginPath();
+      pctx.arc(96, 108, r, Math.PI, 0);
+      pctx.stroke();
+    }
+    // Cute rolling green hill & golden star
+    pctx.fillStyle = '#7FD15E';
+    pctx.beginPath();
+    pctx.ellipse(96, 132, 90, 34, 0, 0, Math.PI * 2);
+    pctx.fill();
+    pctx.fillStyle = '#FFE052';
+    pctx.beginPath();
+    pctx.arc(154, 34, 14, 0, Math.PI * 2);
+    pctx.fill();
+    const picTex = new THREE.CanvasTexture(pc);
+    picTex.colorSpace = THREE.SRGBColorSpace;
+
+    const picFrame = new THREE.Mesh(new THREE.BoxGeometry(0.10, 1.15, 1.45), new THREE.MeshStandardMaterial({ color: 0xc98f55, roughness: 0.55 }));
+    picFrame.position.set(-4.97, 2.52, -0.4);
+    const picBg = new THREE.Mesh(new THREE.PlaneGeometry(1.22, 0.92), new THREE.MeshBasicMaterial({ map: picTex }));
+    picBg.rotation.y = Math.PI / 2;
+    picBg.position.set(-4.91, 2.52, -0.4);
+    this.group.add(picFrame, picBg);
+
+    // Invisible click plane for zero-clipping grid furniture placement
+    this.floorCollider = new THREE.Mesh(
+      new THREE.PlaneGeometry(9.6, 7.6),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    this.floorCollider.rotation.x = -Math.PI / 2;
+    this.floorCollider.position.y = 0.02;
+    this.group.add(this.floorCollider);
+
+    // Snap highlight cursor tile
+    this.cursorTile = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.48, 4),
+      new THREE.MeshBasicMaterial({ color: 0xffb324, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
+    );
+    this.cursorTile.rotation.x = -Math.PI / 2;
+    this.cursorTile.rotation.z = Math.PI / 4;
+    this.cursorTile.position.set(0, 0.03, 0);
+    this.cursorTile.visible = false; // Only visible while actively placing, moving, or removing!
+    this.group.add(this.cursorTile);
+
+    // Glowing emerald-gold selection ring highlighting a clicked existing furniture piece in the room!
+    this.selectionRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.52, 0.68, 28),
+      new THREE.MeshBasicMaterial({ color: 0x16a35e, side: THREE.DoubleSide, transparent: true, opacity: 0.88 })
+    );
+    this.selectionRing.rotation.x = -Math.PI / 2;
+    this.selectionRing.position.set(0, 0.04, 0);
+    this.selectionRing.visible = false;
+    this.group.add(this.selectionRing);
+  }
+
+  async _rebuildFurnitureMeshes() {
+    while (this.furnitureGroup.children.length > 0) {
+      this.furnitureGroup.remove(this.furnitureGroup.children[0]);
+    }
+    for (const item of this.placedItems) {
+      const meta = FURNITURE_CATALOG.find((f) => f.id === item.id);
+      if (!meta) continue;
+      const model = await this.assets.createSimpleModel(meta.file);
+      const yOff = item.id === 'round_table' ? 0.05 : 0.0;
+      model.position.set(item.gx * 1.0, yOff, item.gz * 1.0);
+      model.rotation.y = (item.rot || 0) * (Math.PI / 2);
+      model.userData.furnItem = item;
+      this.furnitureGroup.add(model);
+    }
+  }
+
+  async _spawnHouseAllies() {
+    const configs = [
+      { id: 'duck', pos: [-2.1, 0.05, 0.65], yaw: 0.45 },
+      { id: 'capybara', pos: [-1.1, 0.05, 0.95], yaw: -0.45 },
+      { id: 'pigeon', pos: [1.3, 0.0, 0.15], yaw: -0.65 },
+      { id: 'penguin', pos: [2.4, 0.0, -0.85], yaw: -0.55 },
+    ];
+    for (const c of configs) {
+      const inst = await this.assets.createCharacterInstance(c.id);
+      inst.root.scale.setScalar(0.54);
+      inst.root.position.set(...c.pos);
+      inst.root.rotation.y = c.yaw;
+      inst.root.userData.houseAllyId = c.id;
+      const hit = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.65, 0.65, 1.9, 10),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      hit.position.y = 0.95;
+      hit.userData.allyIdx = this.allies.length;
+      inst.root.add(hit);
+      this.group.add(inst.root);
+      this.allies.push({
+        id: c.id,
+        inst,
+        hit,
+        home: new THREE.Vector3(...c.pos),
+        wanderTarget: new THREE.Vector3(...c.pos),
+        timer: Math.random() * 3,
+      });
+    }
+  }
+
+  /**
+   * Sync active hero's equipped gear so Duck/Capybara wear their exact outfit inside the Cozy House!
+   */
+  async syncHeroGear(activeHeroId, equippedGearIds = []) {
+    const target = this.allies.find((a) => a.id === activeHeroId);
+    if (target?.inst) {
+      await target.inst.applyEquippedGear(equippedGearIds);
+    }
+  }
+
+  /**
+   * Automatically display glowing 3D collectible mini-trophies on the wooden display shelf for unlocked blind-boxes!
+   */
+  syncBlindBoxTrophies(unlockedCount = 0) {
+    while (this.trophyGroup.children.length > 0) {
+      this.trophyGroup.remove(this.trophyGroup.children[0]);
+    }
+    const shelf = this.placedItems.find((p) => p.id === 'wood_shelf');
+    if (!shelf || unlockedCount <= 0) return;
+    const palette = [0xffc833, 0xff7aa8, 0x4cc4ff, 0x56d88b, 0xb88eff, 0xff8a3d, 0x45dfd0, 0xffe46b];
+    const n = Math.min(8, unlockedCount);
+    for (let i = 0; i < n; i++) {
+      const row = Math.floor(i / 4);
+      const col = i % 4;
+      const gem = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.11, 0),
+        new THREE.MeshStandardMaterial({
+          color: palette[i % palette.length],
+          emissive: palette[i % palette.length],
+          emissiveIntensity: 0.45,
+          roughness: 0.25,
+        })
+      );
+      gem.position.set(shelf.gx - 0.36 + col * 0.24, 0.56 + row * 0.42, shelf.gz + 0.08);
+      this.trophyGroup.add(gem);
+    }
+  }
+
+  _getFootprintCells(furnId, gx, gz, rot) {
+    const meta = FURNITURE_CATALOG.find((f) => f.id === furnId);
+    const [fw, fd] = meta?.footprint || [1, 1];
+    const w = rot % 2 === 1 ? fd : fw;
+    const d = rot % 2 === 1 ? fw : fd;
+    const cells = [];
+    for (let dx = 0; dx < w; dx++) {
+      for (let dz = 0; dz < d; dz++) {
+        cells.push([gx + dx - Math.floor((w - 1) / 2), gz + dz - Math.floor((d - 1) / 2)]);
+      }
+    }
+    return cells;
+  }
+
+  selectFurniture(furnId) {
+    if (this.editMode === 'place' && this.selectedFurnId === furnId) {
+      this.cancelSelection();
+      return;
+    }
+    this.selectedFurnId = furnId;
+    this.selectedPlacedItem = null;
+    this.movingOrigin = null;
+    this.editMode = 'place';
+    if (this.selectionRing) this.selectionRing.visible = false;
+    if (this.cursorTile) {
+      this.cursorTile.visible = true;
+      this.cursorTile.material.color.setHex(0xffb324);
+    }
+    this.sound.playPop();
+  }
+
+  rotateSelected() {
+    this.placeRot = (this.placeRot + 1) % 4;
+    this.sound.playPop();
+    return this.placeRot * 90;
+  }
+
+  async resetDefaultLayout() {
+    this._pushHistory();
+    this.placedItems = DEFAULT_LAYOUT.map((x) => ({ ...x }));
+    this._saveLayout();
+    await this._rebuildFurnitureMeshes();
+    this.cancelSelection();
+  }
+
+  async removePlacedItemRef(itemRef) {
+    const idx = this.placedItems.indexOf(itemRef);
+    if (idx < 0) return false;
+    this._pushHistory();
+    this.placedItems.splice(idx, 1);
+    this._saveLayout();
+    await this._rebuildFurnitureMeshes();
+    this.sound.playPop();
+    return true;
+  }
+
+  async placeOrToggleAt(gx, gz) {
+    if (this.editMode === 'browse') return { action: 'none' };
+    gx = Math.max(-4, Math.min(4, Math.round(gx)));
+    gz = Math.max(-3, Math.min(3, Math.round(gz)));
+    const isRugOrMat = (id) => id === 'capy_rug' || id === 'picnic_mat';
+
+    // Explicit Remove (🧹收纳) mode: click any tile occupied by a furniture piece to neatly put it away!
+    if (this.editMode === 'remove') {
+      const hitIdx = this.placedItems.findIndex((p) =>
+        this._getFootprintCells(p.id, p.gx, p.gz, p.rot || 0).some(([cx, cz]) => cx === gx && cz === gz)
+      );
+      if (hitIdx >= 0) {
+        this._pushHistory();
+        this.placedItems.splice(hitIdx, 1);
+        this._saveLayout();
+        await this._rebuildFurnitureMeshes();
+        this.sound.playPop();
+        return { action: 'removed' };
+      }
+      return { action: 'none' };
+    }
+
+    if (!this.selectedFurnId) return { action: 'none' };
+
+    // Clamp multi-tile footprint strictly inside room walls (-4..4, -3..3) -> ZERO wall clipping!
+    const wantCells = this._getFootprintCells(this.selectedFurnId, gx, gz, this.placeRot);
+    const outOfBounds = wantCells.some(([cx, cz]) => cx < -4 || cx > 4 || cz < -3 || cz > 3);
+    if (outOfBounds) {
+      this.sound.playSoftHint();
+      return { action: 'oob' };
+    }
+
+    // Prevent placing solid furniture directly on top of standing characters (ZERO clipping through Pigeon/Duck/Capybara/Penguin!)
+    const wantLayer = isRugOrMat(this.selectedFurnId);
+    if (!wantLayer) {
+      const hitsAlly = this.allies.some((a) =>
+        wantCells.some(([cx, cz]) => Math.hypot(a.inst.root.position.x - cx, a.inst.root.position.z - cz) < 0.72)
+      );
+      if (hitsAlly) {
+        this.sound.playSoftHint();
+        return { action: 'ally_blocked' };
+      }
+    }
+
+    // Check multi-tile overlap on the same layer (rugs share under tables; solids never overlap!)
+    const overlapIdx = this.placedItems.findIndex((p) => {
+      if (isRugOrMat(p.id) !== wantLayer) return false;
+      const pCells = this._getFootprintCells(p.id, p.gx, p.gz, p.rot || 0);
+      return pCells.some(([px, pz]) => wantCells.some(([wx, wz]) => px === wx && pz === wz));
+    });
+
+    const wasMoving = this.editMode === 'move';
+    if (!wasMoving) this._pushHistory();
+    const newItem = { id: this.selectedFurnId, gx, gz, rot: this.placeRot };
+    if (overlapIdx >= 0) {
+      if (this.placedItems[overlapIdx].id === this.selectedFurnId && this.placedItems[overlapIdx].gx === gx && this.placedItems[overlapIdx].gz === gz) {
+        this.placedItems.splice(overlapIdx, 1);
+      } else {
+        this.placedItems[overlapIdx] = newItem;
+      }
+    } else {
+      this.placedItems.push(newItem);
+    }
+
+    this._saveLayout();
+    await this._rebuildFurnitureMeshes();
+    this.sound.playBrickSnap();
+    if (wasMoving) {
+      // Finish moving cleanly back to Browse mode so it never spawns unwanted copies!
+      this.movingOrigin = null;
+      this.selectedFurnId = null;
+      this.editMode = 'browse';
+      this.selectedPlacedItem = newItem;
+      if (this.cursorTile) this.cursorTile.visible = false;
+      if (this.selectionRing) {
+        this.selectionRing.position.set(newItem.gx * 1.0, 0.04, newItem.gz * 1.0);
+        this.selectionRing.visible = true;
+      }
+      return { action: 'moved' };
+    }
+    return { action: 'placed' };
+  }
+
+  _spawnHearts(pos) {
+    for (let i = 0; i < 4; i++) {
+      const h = createPinkHeart();
+      h.position.set(pos.x + (Math.random() - 0.5) * 0.5, pos.y + 1.25, pos.z + (Math.random() - 0.5) * 0.4);
+      this.group.add(h);
+      this.hearts.push({ mesh: h, age: 0, vy: 0.75 + Math.random() * 0.35 });
+    }
+  }
+
+  _bindInput() {
+    this._onPointerMove = (ev) => {
+      if (!this.active || ev.target !== this.engine.canvas) return;
+      const rect = this.engine.canvas.getBoundingClientRect();
+      this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.pointer, this.engine.camera);
+      const hits = this.raycaster.intersectObject(this.floorCollider, false);
+      if (hits.length > 0) {
+        const pt = hits[0].point;
+        this.cursorTile.position.set(
+          Math.max(-4, Math.min(4, Math.round(pt.x))),
+          0.03,
+          Math.max(-3, Math.min(3, Math.round(pt.z)))
+        );
+      }
+    };
+
+    this._onPointerDown = async (ev) => {
+      if (!this.active || ev.target !== this.engine.canvas) return;
+      // Right-click cleanly cancels placement/move/remove/selection!
+      if (ev.button === 2) {
+        if (this.editMode !== 'browse' || this.selectedPlacedItem) {
+          await this.cancelSelection();
+          this.callbacks.onModeChanged?.();
+        }
+        return;
+      }
+      const rect = this.engine.canvas.getBoundingClientRect();
+      this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      this.raycaster.setFromCamera(this.pointer, this.engine.camera);
+
+      // 1. In Remove (🧹 收纳) mode: raycast directly against 3D furniture meshes FIRST so clicking ANY desk removes it cleanly!
+      if (this.editMode === 'remove') {
+        const furnHits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
+        if (furnHits.length > 0) {
+          let node = furnHits[0].object;
+          while (node && !node.userData?.furnItem) node = node.parent;
+          if (node?.userData?.furnItem) {
+            const ok = await this.removePlacedItemRef(node.userData.furnItem);
+            if (ok) this.callbacks.onLayoutChanged?.(this.placedItems.length, 'removed');
+            return;
+          }
+        }
+      }
+
+      // 2. Tap an ally -> hop, emit 3D pink hearts & share a grade-appropriate fun fact!
+      const allyHits = this.raycaster.intersectObjects(this.allies.map((a) => a.hit), false);
+      if (allyHits.length > 0) {
+        const idx = allyHits[0].object.userData.allyIdx;
+        const a = this.allies[idx];
+        a.inst.playAnim('Cheer', false);
+        this.sound.playHeart();
+        this._spawnHearts(a.inst.root.position);
+        const facts = this.callbacks.getActiveGrade?.() === 'grade4' ? GRADE4_FUN_FACTS : GRADE2_FUN_FACTS;
+        const fact = facts[this.factIdx % facts.length];
+        this.factIdx += 1;
+        this.callbacks.onAllyFact?.(fact);
+        return;
+      }
+
+      // 3. In Browse mode: clicking ANY already-placed furniture selects it (re-clicking same item deselects it!)
+      if (this.editMode === 'browse') {
+        const furnHits = this.raycaster.intersectObjects(this.furnitureGroup.children, true);
+        if (furnHits.length > 0) {
+          let node = furnHits[0].object;
+          while (node && !node.userData?.furnItem) node = node.parent;
+          if (node?.userData?.furnItem) {
+            if (this.selectedPlacedItem === node.userData.furnItem) {
+              await this.cancelSelection();
+            } else {
+              this.selectPlacedItem(node.userData.furnItem);
+            }
+            this.callbacks.onModeChanged?.();
+            return;
+          }
+        }
+        if (this.selectedPlacedItem) {
+          await this.cancelSelection();
+          this.callbacks.onModeChanged?.();
+        }
+        return;
+      }
+
+      // 4. Tap floor grid -> snap-place, move, or grid-remove with 0 wall/ally clipping!
+      const hits = this.raycaster.intersectObject(this.floorCollider, false);
+      if (hits.length > 0) {
+        const pt = hits[0].point;
+        const res = await this.placeOrToggleAt(pt.x, pt.z);
+        this.callbacks.onLayoutChanged?.(this.placedItems.length, res?.action);
+      }
+    };
+
+    this._onKeyDown = async (ev) => {
+      if (!this.active) return;
+      if (ev.key === 'Escape' && (this.editMode !== 'browse' || this.selectedPlacedItem)) {
+        await this.cancelSelection();
+        this.callbacks.onModeChanged?.();
+      }
+    };
+    this._onContextMenu = (ev) => {
+      if (this.active && ev.target === this.engine.canvas) ev.preventDefault();
+    };
+
+    window.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('contextmenu', this._onContextMenu);
+  }
+
+  activate() {
+    this.active = true;
+    this.group.visible = true;
+    this.engine.setEnvironmentVisible(false);
+    // Warm cozy isometric diorama room view (Pokopia Fig.2 aesthetic!)
+    this.engine.setCameraTarget([6.8, 7.6, 8.8], [0.0, 0.75, -0.3]);
+  }
+
+  deactivate() {
+    this.active = false;
+    this.group.visible = false;
+  }
+
+  update(dt) {
+    if (!this.active) return;
+
+    // Gentle wandering / breathing of indoor companions
+    for (const a of this.allies) {
+      a.timer -= dt;
+      if (a.timer <= 0) {
+        a.timer = 2.8 + Math.random() * 3.0;
+        a.wanderTarget.set(
+          Math.max(-3.6, Math.min(3.6, a.home.x + (Math.random() - 0.5) * 1.4)),
+          a.home.y,
+          Math.max(-1.6, Math.min(2.6, a.home.z + (Math.random() - 0.5) * 1.2))
+        );
+      }
+      const dx = a.wanderTarget.x - a.inst.root.position.x;
+      const dz = a.wanderTarget.z - a.inst.root.position.z;
+      const d = Math.hypot(dx, dz);
+      if (d > 0.12 && !a.inst.actions.Cheer?.isRunning()) {
+        a.inst.root.position.x += (dx / d) * dt * 0.75;
+        a.inst.root.position.z += (dz / d) * dt * 0.75;
+        a.inst.root.rotation.y = Math.atan2(dx, dz);
+        a.inst.playAnim('Walk', true, 0.2);
+      } else if (!a.inst.actions.Cheer?.isRunning()) {
+        a.inst.playAnim('Idle', true, 0.2);
+      }
+      a.inst.update(dt);
+    }
+
+    // Floating 3D pink hearts
+    for (let i = this.hearts.length - 1; i >= 0; i--) {
+      const h = this.hearts[i];
+      h.age += dt;
+      if (h.age > 1.2) {
+        this.group.remove(h.mesh);
+        this.hearts.splice(i, 1);
+      } else {
+        h.mesh.position.y += h.vy * dt;
+        h.mesh.rotation.y += dt * 2.5;
+        h.mesh.scale.setScalar(1 - (h.age / 1.2) * 0.4);
+      }
+    }
+  }
+}

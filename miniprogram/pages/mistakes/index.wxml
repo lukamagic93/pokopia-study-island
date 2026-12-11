@@ -1,0 +1,41 @@
+<view class="page-shell">
+  <text class="heading">错题靶场</text>
+  <view class="tabs">
+    <button wx:for="{{subjects}}" wx:key="id" class="action {{subject === item.id ? 'active' : ''}}"
+      data-subject="{{item.id}}" bindtap="switchSubject">{{item.name}}</button>
+  </view>
+  <view class="panel" wx:if="{{question}}">
+    <view class="row between">
+      <text class="section-title">{{question.name}}</text>
+      <button class="action small" bindtap="closeQuestion">返回错题列表</button>
+    </view>
+    <text class="body-text">{{question.prompt}}</text>
+    <button wx:for="{{options}}" wx:key="id" class="action choice {{feedback.optionId === item.id ? 'selected' : ''}}"
+      data-option="{{item.id}}" disabled="{{feedback.correct}}" bindtap="chooseAnswer">{{item.label}}</button>
+    <view wx:if="{{feedback}}" class="feedback {{feedback.correct ? 'feedback-good' : ''}}">
+      <text class="body-text">{{feedback.message}}</text>
+      <text class="caption" wx:if="{{feedback.note}}">{{feedback.note}}</text>
+    </view>
+  </view>
+  <block wx:else>
+    <view wx:if="{{!entries.length}}" class="panel">
+      <text class="body-text">这科暂时没有待复习的错题。</text>
+    </view>
+    <view class="panel" wx:for="{{entries}}" wx:key="questionId">
+      <view class="row between">
+        <text class="section-title">{{item.name}}</text>
+        <text class="due-tag" wx:if="{{item.due}}">建议复习</text>
+      </view>
+      <text class="body-text">{{item.prompt}}</text>
+      <text class="caption">错过 {{item.wrongCount}} 次</text>
+      <button class="action" data-id="{{item.questionId}}" bindtap="openQuestion">重新练习</button>
+    </view>
+    <button class="action" bindtap="toggleHistory">{{historyOpen ? '收起闯关记录' : '查看闯关记录'}}</button>
+    <view wx:if="{{historyOpen}}" class="panel history-panel">
+      <text class="body-text" wx:if="{{!history.length}}">这科暂时没有结算记录。</text>
+      <text wx:for="{{history}}" wx:key="index" class="body-text">
+        {{item.taskDate}} · {{item.isSegmentOnly ? '半程' : '全关'}} · 首答 {{item.firstTryCorrectInBlock}} / {{item.answeredInBlock}}
+      </text>
+    </view>
+  </block>
+</view>

@@ -1,0 +1,22 @@
+{
+  "pages": [
+    "pages/home/index",
+    "pages/science/index",
+    "pages/mission/index",
+    "pages/settlement/index",
+    "pages/reading/index",
+    "pages/mistakes/index",
+    "pages/wardrobe/index",
+    "pages/pinyin/index"
+  ],
+  "window": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "积木特工队 · 学习工作台",
+    "navigationBarBackgroundColor": "#FFF9EE",
+    "backgroundColor": "#EAF6FF",
+    "backgroundTextStyle": "dark"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

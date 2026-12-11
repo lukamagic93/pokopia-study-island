@@ -1,0 +1,27 @@
+<view class="page-shell" wx:if="{{profile}}">
+  <view class="panel">
+    <text class="heading">特工换装间</text>
+    <text class="body-text">{{profile.stars}} 颗星 · {{profile.parts}} 个零件</text>
+    <view class="heroes">
+      <button class="action hero-card {{item.active ? 'active' : ''}}" wx:for="{{heroes}}" wx:key="id"
+        data-hero="{{item.id}}" bindtap="switchHero">
+        <image class="hero-picture" src="{{item.portrait}}" mode="aspectFit" />
+        <text>{{item.id === 'duck' ? '小黄鸭' : '卡皮巴拉'}}</text>
+        <text class="caption">{{item.active ? '出战中' : '设为出战主角'}}</text>
+      </button>
+    </view>
+    <text class="caption message" wx:if="{{message}}">{{message}}</text>
+  </view>
+  <view class="panel" wx:for="{{gear}}" wx:key="id">
+    <view class="row">
+      <image wx:if="{{item.portrait}}" class="gear-picture" src="{{item.portrait}}" mode="aspectFit" />
+      <view>
+        <text class="section-title">{{item.name}}</text>
+        <text class="caption">{{item.description}}</text>
+      </view>
+    </view>
+    <button class="action" disabled="{{item.equipped}}" data-gear="{{item.id}}" bindtap="useGear">
+      {{item.equipped ? '穿戴中' : (item.unlocked ? '穿戴' : ('解锁 · ' + item.costStars + ' 颗星、' + item.costParts + ' 个零件'))}}
+    </button>
+  </view>
+</view>

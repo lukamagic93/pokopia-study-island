@@ -1,0 +1,61 @@
+@import "../shared/workspace.wxss";
+
+.hero-row {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 16rpx;
+}
+
+.hero-button {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 10rpx;
+  margin-top: 0;
+  text-align: left;
+}
+
+.hero-active {
+  background: #dceef8;
+  box-shadow: inset 0 0 0 3rpx #326b92;
+}
+
+.hero-thumb {
+  flex: 0 0 68rpx;
+  width: 68rpx;
+  height: 76rpx;
+}
+
+.balances {
+  margin-top: 14rpx;
+}
+
+.subject-tag {
+  padding: 8rpx 14rpx;
+  border-radius: 12rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+}
+
+.progress-row {
+  margin-top: 16rpx;
+}
+
+.subject-progress {
+  flex: 1;
+}
+
+.legacy {
+  margin-top: 18rpx;
+  padding: 16rpx;
+  border-radius: 14rpx;
+  background: #fff3df;
+}
+
+.legacy .action {
+  margin-top: 8rpx;
+}
+
+.pinyin-link {
+  font-size: 26rpx;
+  font-weight: 700;
+}

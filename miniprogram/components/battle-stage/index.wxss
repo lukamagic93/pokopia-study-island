@@ -1,0 +1,129 @@
+.battle-stage-shell {
+  position: relative;
+  width: 100%;
+  height: 42vh;
+  min-height: 300px;
+  max-height: 380px;
+  border-radius: 28rpx;
+  overflow: hidden;
+  background: linear-gradient(180deg, #CBEBFF 0%, #EAF7FF 65%, #D7F2DF 100%);
+  box-shadow: 0 12rpx 32rpx rgba(31, 42, 68, 0.12);
+  border: 4rpx solid rgba(255, 255, 255, 0.85);
+}
+
+.battle-stage-shell.theme-chinese {
+  background: linear-gradient(180deg, #C9F0FF 0%, #E7FBEB 70%, #C6EED2 100%);
+}
+
+.battle-stage-shell.theme-math {
+  background: linear-gradient(180deg, #B8E1FF 0%, #E6F4FF 65%, #D3EBFF 100%);
+}
+
+.battle-stage-shell.theme-english {
+  background: linear-gradient(180deg, #B7DEFF 0%, #DFF4FF 62%, #B5E6FF 100%);
+}
+
+.battle-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.stage-hud-top {
+  position: absolute;
+  top: 16rpx;
+  left: 16rpx;
+  right: 16rpx;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.world-badge {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 4rpx 12rpx rgba(31, 42, 68, 0.08);
+}
+
+.world-dot {
+  width: 16rpx;
+  height: 16rpx;
+  border-radius: 50%;
+  margin-right: 10rpx;
+}
+
+.world-dot.dot-chinese {
+  background-color: #22B573;
+}
+
+.world-dot.dot-math {
+  background-color: #2F80ED;
+}
+
+.world-dot.dot-english {
+  background-color: #7B61FF;
+}
+
+.world-name {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: #1F2A44;
+  letter-spacing: 1rpx;
+}
+
+.world-step {
+  margin-left: 12rpx;
+  padding-left: 12rpx;
+  border-left: 2rpx solid rgba(31, 42, 68, 0.14);
+  font-size: 22rpx;
+  font-weight: 700;
+  color: #5B6B8C;
+}
+
+.status-pill {
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 4rpx 12rpx rgba(31, 42, 68, 0.08);
+}
+
+.status-pill.pill-aim {
+  background: rgba(47, 128, 237, 0.9);
+}
+
+.status-pill.pill-success {
+  background: rgba(25, 195, 125, 0.92);
+}
+
+.status-pill.pill-warn {
+  background: rgba(255, 159, 67, 0.94);
+}
+
+.status-pill.pill-scan {
+  background: rgba(56, 178, 255, 0.92);
+}
+
+.status-pill.pill-ally {
+  background: rgba(123, 97, 255, 0.92);
+}
+
+.status-pill.pill-victory {
+  background: rgba(255, 184, 28, 0.96);
+}
+
+.status-pill-text {
+  font-size: 22rpx;
+  font-weight: 700;
+  color: #FFFFFF;
+}
+
+.status-pill.pill-neutral .status-pill-text {
+  color: #1F2A44;
+}

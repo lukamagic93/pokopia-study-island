@@ -1,0 +1,47 @@
+<view class="page-shell">
+  <view class="panel" wx:if="{{profile}}">
+    <view class="row between">
+      <text class="heading">学习工作台</text>
+      <navigator class="action small" url="/pages/wardrobe/index">换装间</navigator>
+    </view>
+    <view class="hero-row">
+      <button wx:for="{{heroes}}" wx:key="id"
+        class="action hero-button {{item.active ? 'hero-active' : ''}}"
+        data-hero="{{item.id}}" bindtap="switchHero">
+        <image class="hero-thumb" src="{{item.portrait}}" mode="aspectFit" />
+        <view><text>{{item.id === 'duck' ? '小黄鸭' : '卡皮巴拉'}}</text>
+          <text class="caption" wx:if="{{item.active}}">出战中</text></view>
+      </button>
+    </view>
+    <text class="caption balances">{{profile.stars}} 颗星 · {{profile.parts}} 个零件</text>
+  </view>
+
+  <view class="panel subject-card" wx:for="{{cards}}" wx:key="subject">
+    <view class="row between">
+      <text class="section-title">{{item.displayName}}</text>
+      <text class="subject-tag accent-{{item.subject}}">{{item.worldName}}</text>
+    </view>
+    <text class="body-text">{{item.todayTitle}}</text>
+    <text class="caption" wx:if="{{item.unitLabel}}">{{item.unitLabel}}</text>
+    <view class="row between progress-row">
+      <progress class="subject-progress" percent="{{item.progress}}" stroke-width="6" border-radius="4" activeColor="#326b92" />
+      <text class="caption">{{item.progressCurrent}} / {{item.progressTotal}} 题</text>
+    </view>
+    <button class="action primary" data-subject="{{item.subject}}" data-mode="{{item.mode}}" bindtap="launchMission">{{item.launchLabel}}</button>
+    <view class="legacy" wx:if="{{item.legacySessionSummary}}">
+      <text class="caption">{{item.legacySessionSummary.taskDate}} · {{item.legacyTitle}}</text>
+      <button class="action" data-subject="{{item.subject}}" data-mode="legacy" bindtap="launchMission">继续上次第 {{item.legacySessionSummary.resumeQuestionNumber}} 题</button>
+    </view>
+    <view class="action-row">
+      <navigator class="action small" url="/pages/mistakes/index?subject={{item.subject}}">错题靶场{{item.mistakeCount ? ' · ' + item.mistakeCount + ' 题' : ''}}</navigator>
+      <navigator wx:if="{{item.hasIndependentReading}}" class="action small" url="/pages/reading/index">树屋范文与故事</navigator>
+    </view>
+  </view>
+
+  <navigator class="panel pinyin-link accent-pinyin" url="/pages/pinyin/index">
+    <view class="row between">
+      <text class="section-title">拼音特训</text>
+      <text>进入积木熔炉 ›</text>
+    </view>
+  </navigator>
+</view>

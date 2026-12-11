@@ -1,0 +1,75 @@
+<view class="science-page">
+  <block wx:if="{{home}}">
+    <view class="panel overview">
+      <text class="eyebrow">苏教版 · 二年级上册</text>
+      <text class="title">{{home.card.todayTitle}}</text>
+      <text class="unit">{{home.curriculum.unitLabel}}</text>
+      <text class="text">{{home.curriculum.lessonLabel}}</text>
+      <text class="text progress">今日进度 {{home.card.progressCurrent}} / {{home.card.progressTotal}}</text>
+      <button class="primary" data-mode="{{home.mode}}" bindtap="startMission">{{home.card.primaryActionLabel}}</button>
+      <button wx:if="{{home.card.hasLegacySession}}" class="secondary" data-mode="legacy" bindtap="startMission">
+        继续上次第 {{home.card.legacySessionSummary.resumeQuestionNumber}} 题
+      </button>
+    </view>
+
+    <view class="panel" wx:for="{{home.cards}}" wx:key="id">
+      <text class="panel-title">{{item.title}}</text>
+      <text class="text" wx:for="{{item.bulletPoints}}" wx:for-item="point" wx:key="*this">{{point}}</text>
+    </view>
+  </block>
+
+  <block wx:else>
+    <view class="game-header">
+      <text class="panel-title">{{title}}</text>
+      <button class="secondary compact" bindtap="showLessons">返回科学</button>
+    </view>
+
+    <battle-stage
+      subject="science"
+      stepIndex="{{stepIndex}}"
+      totalSteps="{{totalSteps}}"
+      command="{{command}}"
+      muted="{{muted}}"
+    />
+
+    <view wx:if="{{report}}" class="panel">
+      <text class="title">科学关卡完成</text>
+      <text class="text">首答正确 {{report.firstTryCorrectInBlock}} / {{report.answeredInBlock}} 题</text>
+      <text class="text" wx:if="{{report.newlyEarnedStars}}">获得 {{report.newlyEarnedStars}} 颗星和 {{report.newlyEarnedParts}} 个零件</text>
+      <text class="panel-title">本关知识点</text>
+      <text class="text" wx:for="{{report.learnedPoints}}" wx:key="knowledgePointId">{{item.name}}</text>
+      <button class="primary" bindtap="showLessons">返回科学</button>
+    </view>
+
+    <view wx:elif="{{question}}" class="panel">
+      <text class="eyebrow">{{phase === 'DEMO_GUIDE' ? '热身示范 · 不计分' : ('第 ' + (stepIndex + 1) + ' / ' + totalSteps + ' 题')}}</text>
+      <text class="question">{{question}}</text>
+      <button
+        wx:for="{{options}}"
+        wx:key="id"
+        class="choice {{feedback.selectedOptionId === item.id ? 'selected' : ''}}"
+        data-option="{{item.id}}"
+        disabled="{{!canAnswer}}"
+        bindtap="chooseAnswer"
+      >{{item.label}}</button>
+
+      <view class="feedback" wx:if="{{feedback}}">
+        <text class="panel-title">{{feedback.title}}</text>
+        <text class="text">{{feedback.message}}</text>
+      </view>
+
+      <view class="feedback" wx:if="{{demo}}">
+        <text class="panel-title">{{demo.prompt}}</text>
+        <text class="text" wx:for="{{demo.steps}}" wx:key="*this">{{index + 1}}. {{item}}</text>
+        <text class="text">{{demo.answerSummary}}</text>
+      </view>
+
+      <block wx:if="{{phase === 'DEMO_GUIDE'}}">
+        <button class="primary" bindtap="advanceDemo">{{demoButtonLabel}}</button>
+        <button class="secondary" bindtap="skipWarmup">跳过热身</button>
+      </block>
+      <button wx:elif="{{phase === 'WRONG_2_ALLY_DEMO'}}" class="primary" bindtap="retryAfterDemo">再答这道题</button>
+      <button wx:elif="{{phase === 'HIT_SUCCESS'}}" class="primary" bindtap="nextQuestion">{{stepIndex + 1 === totalSteps ? '查看结算' : '下一题'}}</button>
+    </view>
+  </block>
+</view>

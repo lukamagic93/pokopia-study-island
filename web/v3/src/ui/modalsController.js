@@ -1,0 +1,758 @@
+/**
+ * Pokopia V3 Unified Growth Center & Modals Controller (P0 + P1 Upgraded)
+ * - 5 Clean Tabs in one Hub: 🎁 盲盒与勋章 · 👨‍👩‍👧 家长学情与超市 · 🎯 错题靶场（原位重练） · 📖 阅读木屋 · 📸 明信片墙
+ * - Real HLR In-Place Single-Question Mistake Micro-Drill (updates real WorkspaceStore HLR!)
+ * - Parent Voucher Confirmation (confirmVoucher / cancelVoucher) + Custom Family Wish Creator (addCustomReward)
+ * - Gentle 20-Minute Eye-Rest Countdown Card
+ */
+
+const { constants, content } = window.BlockAgentEngine;
+
+// V3 Pokopia Island themed figurine display mapping (never mutates frozen core blindBox IDs!)
+const V3_BOX_THEME = {
+  duck_agent:   { icon: '🦆', alias: '反差萌战术小黄鸭' },
+  capy_zen:     { icon: '🦫', alias: '顶橘子卡皮巴拉' },
+  penguin_nav:  { icon: '🐧', alias: '极地探险企鹅' },
+  pigeon_mail:  { icon: '🕊️', alias: '海岛信鸽邮差' },
+  gold_block:   { icon: '🌸', alias: '樱花许愿软陶砖' },
+  green_pipe:   { icon: '🗼', alias: '阳光海岸小灯塔' },
+  oak_chest:    { icon: '📦', alias: '星光橡木藏宝箱' },
+  jelly_shield: { icon: '✨', alias: '彩虹符文能量晶' },
+};
+
+export class ModalsController {
+  constructor(app) {
+    this.app = app;
+    this.backdrop = document.getElementById('modal-backdrop');
+    this.card = document.getElementById('modal-card');
+    this._eyeTimer = null;
+    this._mistakeAutoReturnTimer = null;
+    this._activeMistake = null;
+    this._mistakeTryCount = 0;
+    this._mistakeTriedWrongIds = new Set();
+    this._readingSolved = false;
+    this._parentUnlocked = false;
+    this._parentGateOpen = false;
+    this._currentModalType = null;
+    this._currentHubTab = 'archive';
+  }
+
+  _clearMistakeTimer() {
+    if (this._mistakeAutoReturnTimer) {
+      clearTimeout(this._mistakeAutoReturnTimer);
+      this._mistakeAutoReturnTimer = null;
+    }
+  }
+
+  open(type = 'growth') {
+    if (!this.backdrop || !this.card) return;
+    this._clearMistakeTimer();
+    this.backdrop.classList.remove('hidden');
+    this._activeMistake = null;
+    this._mistakeTryCount = 0;
+    this._mistakeTriedWrongIds = new Set();
+    this._readingSolved = false;
+    this._parentGateOpen = false;
+    this._currentModalType = type;
+    if (type === 'reading') this._renderHub('reading');
+    else if (type === 'mistakes') this._renderHub('mistakes');
+    else if (type === 'postcards') this._renderHub('postcards');
+    else if (type === 'market') this._renderHub('market');
+    else if (type === 'eyerest') this._renderEyeRest();
+    else if (type === 'grade') this._renderGradeModal();
+    else {
+      // Smart default tab: if unopened capsules == 0 and there are due mistakes, land directly on Mistakes!
+      this.app.growth.syncFromStore(this.app.store);
+      const archive = this.app.growth.getGrowthArchive();
+      const mistakes = this._collectSortedMistakes();
+      const smartTab = (archive.unopenedCapsules || 0) > 0 ? 'archive' : mistakes.length > 0 ? 'mistakes' : 'archive';
+      this._renderHub(smartTab);
+    }
+  }
+
+  refreshIfOpen() {
+    if (!this.backdrop || this.backdrop.classList.contains('hidden')) return;
+    this._clearMistakeTimer();
+    if (this._currentModalType === 'grade') this._renderGradeModal();
+    else if (this._currentModalType && this._currentModalType !== 'eyerest') {
+      this._renderHub(this._currentHubTab || 'archive');
+    }
+  }
+
+  close() {
+    clearInterval(this._eyeTimer);
+    this._eyeTimer = null;
+    this._clearMistakeTimer();
+    this._activeMistake = null;
+    this._mistakeTryCount = 0;
+    this._mistakeTriedWrongIds = new Set();
+    this._parentGateOpen = false;
+    this._currentModalType = null;
+    this.backdrop?.classList.add('hidden');
+  }
+
+  _collectSortedMistakes() {
+    const subjects = (this.app.getSubjectsForGrade?.() || ['chinese', 'math', 'english', 'science'])
+      .filter((s) => s !== 'pinyin');
+    const all = [];
+    for (const s of subjects) {
+      const list = this.app.store.getMistakes(s) || [];
+      list.forEach((m) => all.push({ subject: s, ...m }));
+    }
+    // Sort by HLR urgency: highest wrongCount & oldest lastReviewedAt first!
+    all.sort((a, b) => {
+      const dueA = a.dueNow ? 1 : 0;
+      const dueB = b.dueNow ? 1 : 0;
+      if (dueB !== dueA) return dueB - dueA;
+      const wDiff = (b.wrongCount || 1) - (a.wrongCount || 1);
+      if (wDiff !== 0) return wDiff;
+      return (a.lastReviewedAt || 0) - (b.lastReviewedAt || 0);
+    });
+    return all;
+  }
+
+  _renderGrowth(tab = 'archive') {
+    this._renderHub(tab);
+  }
+
+  _renderHub(tab = 'archive') {
+    this._currentHubTab = tab;
+    this.app.growth.syncFromStore(this.app.store);
+    const archive = this.app.growth.getGrowthArchive();
+    const market = this.app.growth.getMarketSnapshot();
+    const mistakes = this._collectSortedMistakes();
+    const postcards = this.app.photoDrone?.listPostcards() || [];
+    const activeGrade = this.app.getActiveGrade?.() || 'grade2';
+    const gradeLabel = activeGrade === 'grade4' ? '🚀 四年级上册' : '🎒 二年级上册';
+
+    // Keep Cozy House 3D trophy shelf in sync whenever growth center opens!
+    this.app.worlds.house?.syncBlindBoxTrophies?.(archive.collectedBoxCount || 0);
+
+    this.card.innerHTML = `
+      <div class="modal-header">
+        <h2 style="margin:0;">🏆 成长中心 <span class="grade-badge-inline ${activeGrade}">${gradeLabel}</span></h2>
+        <button class="action-btn secondary" id="md-close">✕ 关闭</button>
+      </div>
+      <div class="hub-tab-row">
+        <button class="chip-btn hub-tab ${tab === 'archive' ? 'active' : ''}" data-gtab="archive">🎁 盲盒勋章 <small class="tab-cnt">${archive.collectedBoxCount}/${archive.totalBoxCount}</small></button>
+        <button class="chip-btn hub-tab ${tab === 'market' ? 'active' : ''}" data-gtab="market">👨‍👩‍👧 家长超市 <small class="tab-cnt">⚡${market.availablePoints}</small></button>
+        <button class="chip-btn hub-tab ${tab === 'mistakes' ? 'active' : ''}" data-gtab="mistakes">🎯 错题靶场 <small class="tab-cnt">${mistakes.length}</small></button>
+        <button class="chip-btn hub-tab ${tab === 'reading' ? 'active' : ''}" data-gtab="reading">📖 阅读木屋</button>
+        <button class="chip-btn hub-tab ${tab === 'postcards' ? 'active' : ''}" data-gtab="postcards">📸 明信片 <small class="tab-cnt">${postcards.length}</small></button>
+      </div>
+      <div id="growth-tab-body"></div>
+    `;
+
+    this.card.querySelector('#md-close')?.addEventListener('click', () => this.close());
+    this.card.querySelectorAll('[data-gtab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this._clearMistakeTimer();
+        this._activeMistake = null;
+        this._parentGateOpen = false;
+        this._renderHub(b.dataset.gtab);
+      });
+    });
+
+    const body = this.card.querySelector('#growth-tab-body');
+    if (tab === 'archive') this._fillArchiveTab(body, archive);
+    else if (tab === 'market') this._fillParentMarketTab(body, archive, market);
+    else if (tab === 'mistakes') this._fillMistakesTab(body, mistakes);
+    else if (tab === 'reading') this._fillReadingTab(body);
+    else this._fillPostcardsTab(body, postcards);
+  }
+
+  _fillArchiveTab(body, archive) {
+    const badges = archive.badges || [];
+    body.innerHTML = `
+      <div class="mini-card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:12px;background:linear-gradient(135deg,#fff6d6,#ffebc2);">
+        <div>
+          <strong style="font-size:17px;">⭐ 累计星光 ${archive.lifetimeStars} · 🔥 连续学习 ${archive.streakDays} 天 · 🎁 待拆盲盒 ${archive.unopenedCapsules}</strong>
+          <div style="font-size:13px;color:var(--ink-soft);margin-top:4px;">每通关 1 科或完成 1 组拼音特训就能拿到盲盒扭蛋，拆出的手办会自动陈列到温馨小屋原木架上！</div>
+        </div>
+        ${
+          archive.unopenedCapsules > 0
+            ? `<button class="action-btn orange-mega" id="btn-open-gacha">🎁 拆开 1 颗盲盒！</button>`
+            : `<button class="action-btn gold" id="btn-go-earn-box">🚀 去闯关赢盲盒</button>`
+        }
+      </div>
+
+      ${
+        badges.length > 0
+          ? `<div style="margin-bottom:14px;">
+               <div class="section-label">🏅 成长勋章墙</div>
+               <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                 ${badges
+                   .map(
+                     (bg) => `
+                   <span class="mission-badge" style="padding:7px 14px;opacity:${bg.unlocked ? 1 : 0.45};background:${bg.unlocked ? '#dff9eb' : '#f2eadc'};color:${bg.unlocked ? '#0f5c37' : '#7a6450'};">
+                     ${bg.unlocked ? '🏅' : '🔒'} ${bg.title || bg.name}
+                   </span>`
+                   )
+                   .join('')}
+               </div>
+             </div>`
+          : ''
+      }
+
+      <div class="section-label">✨ 生态岛 3D 盲盒手办图鉴</div>
+      <div class="modal-grid">
+        ${(archive.blindBoxes || [])
+          .map((b, idx) => {
+            const theme = V3_BOX_THEME[b.id] || Object.values(V3_BOX_THEME)[idx % 8] || { icon: '🎁', alias: b.name };
+            return `
+              <div class="mini-card" style="opacity:${b.collected ? 1 : 0.62};background:${b.collected ? 'linear-gradient(180deg,#fffef8,#fff3d6)' : '#f9f4eb'};">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <span style="font-size:30px;">${b.collected ? theme.icon : '❓'}</span>
+                  <span class="mission-badge">${b.rarity}</span>
+                </div>
+                <strong style="display:block;margin:6px 0 4px;font-size:15px;">${theme.alias}</strong>
+                <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '通关拆盲盒即可解锁并陈列进温馨小屋~'}</p>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    `;
+    body.querySelector('#btn-open-gacha')?.addEventListener('click', () => {
+      const res = this.app.growth.openBlindBoxCapsule();
+      if (res.ok) {
+        const theme = V3_BOX_THEME[res.box.id] || { icon: '🎁', alias: res.box.name };
+        this.app.sound.playVictory();
+        this.app.refreshHud();
+        this.app.worlds.house?.syncBlindBoxTrophies?.(this.app.growth.getGrowthArchive().collectedBoxCount || 0);
+        this.app.showCheerBanner(`🎉 拆出【${res.box.rarity}】${theme.icon} ${theme.alias}！`);
+        this._renderHub('archive');
+      }
+    });
+    body.querySelector('#btn-go-earn-box')?.addEventListener('click', () => {
+      const nextRec = this.app._getNextRecommendedSubject?.();
+      this.close();
+      if (nextRec) this.app.openSubject(nextRec.id);
+    });
+  }
+
+  _fillParentMarketTab(body, archive, market) {
+    const rawDays = archive.last14Days || archive.starHistory || archive.recentDays || [];
+    const days = rawDays.slice(-7);
+    const maxStars = Math.max(4, ...days.map((d) => Number(d.stars || d.earnedStars || 0)));
+    const vouchers = market.vouchers || [];
+    const pendingVouchers = vouchers.filter((v) => v.status === 'pending' || !v.status);
+
+    body.innerHTML = `
+      <div class="mini-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <strong style="font-size:16px;">📊 近 7 天学习趋势</strong>
+          <span class="mission-badge">连续专注 ${archive.streakDays || 0} 天 · 可兑能量 ⚡${market.availablePoints} 点（1⭐ = 10⚡）</span>
+        </div>
+        <div style="display:flex;gap:10px;align-items:flex-end;height:86px;padding:6px 4px;">
+          ${(days.length > 0 ? days : [{ shortLabel: '今天', stars: archive.todayStars || 0, isToday: true }])
+            .map((d) => {
+              const s = Number(d.stars || d.earnedStars || 0);
+              const h = s > 0 ? Math.max(18, Math.round((s / maxStars) * 56)) : 8;
+              const lbl = d.isToday ? '今天' : String(d.shortLabel || d.label || d.dateStr || '').slice(-5);
+              return `
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;">
+                  <small style="font-weight:900;font-size:12px;color:${s > 0 ? '#b85d00' : '#a8927a'};">${s > 0 ? `⭐${s}` : '0'}</small>
+                  <div style="width:100%;max-width:44px;height:${h}px;border-radius:10px;background:${s > 0 ? 'linear-gradient(180deg,#ffd54a,#f59614)' : '#efe4d2'};"></div>
+                  <small style="font-size:11.5px;font-weight:${d.isToday ? '900' : '700'};color:${d.isToday ? '#b85d00' : 'var(--ink-soft)'};">${lbl}</small>
+                </div>`;
+            })
+            .join('')}
+        </div>
+      </div>
+
+      ${
+        pendingVouchers.length > 0
+          ? `<div class="mini-card" style="margin-bottom:14px;background:#eefbf3;border-color:#72d69f;">
+               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+                 <strong style="font-size:16px;">🎟️ 待核销的亲子兑换券（${pendingVouchers.length} 张）</strong>
+                 ${!this._parentUnlocked ? `<button class="action-btn secondary" id="btn-open-parent-gate-v" style="min-height:36px;padding:5px 12px;font-size:13px;">🔒 家长验证后核销</button>` : ''}
+               </div>
+               <div style="display:flex;flex-direction:column;gap:8px;">
+                 ${pendingVouchers
+                   .map(
+                     (v) => `
+                   <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:14px;background:#fff;">
+                     <div><strong>${v.title}</strong> <small style="color:var(--ink-soft);">（⚡${v.costPoints} 点 · ${v.createdDate || ''}）</small></div>
+                     ${
+                       this._parentUnlocked
+                         ? `<div style="display:flex;gap:8px;">
+                              <button class="action-btn" data-confirm-v="${v.id}">✅ 确认兑现</button>
+                              <button class="action-btn secondary" data-cancel-v="${v.id}">↩️ 退回点数</button>
+                            </div>`
+                         : `<span class="mission-badge" style="background:#fff4db;color:#8a4b00;">请爸爸妈妈来核销</span>`
+                     }
+                   </div>`
+                   )
+                   .join('')}
+               </div>
+             </div>`
+          : ''
+      }
+
+      <div class="mini-card" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:${this._parentUnlocked || this._parentGateOpen ? '10px' : '0'};">
+          <div>
+            <strong style="font-size:15px;">🔐 家长管理区（添加心愿 / 核销兑换券）</strong>
+            <div style="font-size:12.5px;color:var(--ink-soft);">${this._parentUnlocked ? '已解锁家长权限，可自由定制奖励心愿与核销兑换券' : '为防止小朋友误操作，需先回答 1 道小算题进入'}</div>
+          </div>
+          ${
+            this._parentUnlocked
+              ? `<button class="action-btn secondary" id="btn-lock-parent" style="min-height:38px;padding:6px 12px;font-size:13px;">🔒 重新锁定</button>`
+              : `<button class="action-btn gold" id="btn-open-parent-gate" style="min-height:38px;padding:6px 14px;font-size:14px;">${this._parentGateOpen ? '收起验证' : '🔓 家长解锁'}</button>`
+          }
+        </div>
+        ${
+          !this._parentUnlocked && this._parentGateOpen
+            ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:14px;background:#fff7e0;border:2px solid #f0c975;">
+                 <strong style="font-size:15px;">家长速算验证：14 × 6 = ?</strong>
+                 <div style="display:flex;gap:8px;">
+                   <button class="action-btn secondary" data-pg-ans="78" style="min-height:40px;padding:6px 16px;">78</button>
+                   <button class="action-btn secondary" data-pg-ans="84" style="min-height:40px;padding:6px 16px;">84</button>
+                   <button class="action-btn secondary" data-pg-ans="92" style="min-height:40px;padding:6px 16px;">92</button>
+                 </div>
+               </div>`
+            : ''
+        }
+        ${
+          this._parentUnlocked
+            ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                 <input id="custom-wish-title" type="text" placeholder="例如：周末去动物园 / 多听一集故事" style="flex:1;min-width:180px;padding:10px 14px;border-radius:14px;border:2px solid #dfc092;font-size:15px;font-weight:700;" />
+                 <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:14px;border:2px solid #dfc092;background:#fffdf8;font-size:14px;font-weight:900;">
+                   <span>⚡</span>
+                   <input id="custom-wish-cost" type="number" min="10" max="500" step="10" value="30" style="width:62px;border:none;outline:none;background:transparent;font-size:15px;font-weight:900;color:var(--ink);" />
+                   <span>点</span>
+                 </label>
+                 <button class="action-btn gold" id="btn-add-wish">➕ 添加心愿</button>
+               </div>`
+            : ''
+        }
+      </div>
+
+      <div class="section-label">🛒 亲子奖励小超市（可用能量 ⚡${market.availablePoints} 点）</div>
+      <div class="modal-grid">
+        ${(market.catalog || [])
+          .map(
+            (item) => {
+              const canRedeem = market.availablePoints >= item.costPoints;
+              return `
+          <div class="mini-card">
+            <span class="mission-badge" style="background:${item.badgeColor || '#f59e0b'}22;color:${item.badgeColor || '#b85d00'};">${item.badge || '亲子奖励'}</span>
+            <h4 style="margin:6px 0 4px;">${item.title}</h4>
+            <p style="font-size:12px;color:var(--ink-soft);margin:0 0 10px;">${item.desc || ''}</p>
+            <button class="action-btn ${canRedeem ? 'gold' : 'secondary'}" data-redeem="${item.id}" ${canRedeem ? '' : 'disabled'}>${canRedeem ? `⚡${item.costPoints} 点兑换` : `还差 ⚡${item.costPoints - market.availablePoints} 点`}</button>
+          </div>`;
+            }
+          )
+          .join('')}
+      </div>
+    `;
+
+    const toggleGate = () => {
+      this._parentGateOpen = !this._parentGateOpen;
+      this.app.sound.playPop();
+      this._renderHub('market');
+    };
+    body.querySelector('#btn-open-parent-gate')?.addEventListener('click', toggleGate);
+    body.querySelector('#btn-open-parent-gate-v')?.addEventListener('click', () => {
+      this._parentGateOpen = true;
+      this.app.sound.playPop();
+      this._renderHub('market');
+    });
+    body.querySelector('#btn-lock-parent')?.addEventListener('click', () => {
+      this._parentUnlocked = false;
+      this._parentGateOpen = false;
+      this.app.sound.playPop();
+      this._renderHub('market');
+    });
+    body.querySelectorAll('[data-pg-ans]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (b.dataset.pgAns === '84') {
+          this._parentUnlocked = true;
+          this._parentGateOpen = false;
+          this.app.sound.playSuccess();
+          this.app.showToast('🔓 家长管理区已解锁！');
+          this._renderHub('market');
+        } else {
+          this.app.sound.playSoftHint();
+          this.app.showToast('再算一下哦：14 × 6 = 84');
+        }
+      });
+    });
+
+    body.querySelectorAll('[data-redeem]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const r = this.app.growth.redeemReward(b.dataset.redeem);
+        if (r.ok) {
+          this.app.sound.playSuccess();
+          this.app.showToast('🎟️ 兑换券已生成！请爸爸妈妈在上方核销兑现~');
+          this._renderHub('market');
+        }
+      });
+    });
+    body.querySelectorAll('[data-confirm-v]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const r = this.app.growth.confirmVoucher(b.dataset.confirmV);
+        if (r?.ok) {
+          this.app.sound.playVictory();
+          this.app.showToast('✅ 亲子奖励已核销兑现！给努力学习的小特工点个赞！');
+          this._renderHub('market');
+        }
+      });
+    });
+    body.querySelectorAll('[data-cancel-v]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const r = this.app.growth.cancelVoucher(b.dataset.cancelV);
+        if (r?.ok) {
+          this.app.sound.playPop();
+          this.app.showToast('↩️ 已退回兑换点数！');
+          this._renderHub('market');
+        }
+      });
+    });
+    body.querySelector('#btn-add-wish')?.addEventListener('click', () => {
+      const title = body.querySelector('#custom-wish-title')?.value?.trim();
+      const cost = Math.max(10, Number(body.querySelector('#custom-wish-cost')?.value || 30));
+      if (!title) {
+        this.app.showToast('请先输入一个亲子心愿名称哦~');
+        return;
+      }
+      this.app.growth.addCustomReward({ title, costPoints: cost, desc: '爸爸妈妈定制的专属成长心愿！', badge: '家庭心愿' });
+      this.app.sound.playSuccess();
+      this.app.showToast(`🌟 已添加家庭心愿：「${title}」（⚡${cost} 点）`);
+      this._renderHub('market');
+    });
+  }
+
+  _fillMistakesTab(body, mistakes) {
+    // Active in-place single-question mistake drill!
+    if (this._activeMistake) {
+      const m = this._activeMistake;
+      const q = content.getQuestionById(m.subject, m.questionId);
+      const sm = constants.SUBJECT_META[m.subject];
+      if (!q) {
+        this._activeMistake = null;
+        return this._renderHub('mistakes');
+      }
+      body.innerHTML = `
+        <div class="mini-card" style="background:linear-gradient(180deg,#fffef8,#fff5df);padding:20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+            <span class="mission-badge">🎯 错题攻克 · ${sm?.displayName || m.subject}（独立一次答对即可消灭）</span>
+            <button class="action-btn secondary" id="mk-back">← 返回错题列表</button>
+          </div>
+          <div class="mission-prompt" style="margin:10px 0 16px;">${q.prompt}</div>
+          <div class="mission-options">
+            ${(q.options || [])
+              .map(
+                (o, i) => `
+              <button class="opt-btn" data-mk-opt="${o.id}" data-mk-ok="${o.isCorrect ? '1' : '0'}">
+                <span>${['🅰️', '🅱️', '🅲'][i] || ''}</span><span>${o.label}</span>
+              </button>`
+              )
+              .join('')}
+          </div>
+          <div id="mk-fb" style="margin-top:12px;font-weight:900;font-size:16px;"></div>
+          <div id="mk-actions" class="btn-row" style="margin-top:10px;"></div>
+        </div>
+      `;
+      body.querySelector('#mk-back')?.addEventListener('click', () => {
+        this._clearMistakeTimer();
+        this._activeMistake = null;
+        this._renderHub('mistakes');
+      });
+      let solved = false;
+      body.querySelectorAll('[data-mk-opt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (solved) return;
+          this._mistakeTryCount += 1;
+          const isCorrect = btn.dataset.mkOk === '1';
+          const attempt = {
+            questionId: q.id,
+            knowledgePointId: q.knowledgePointId || m.knowledgePointId || m.subject,
+            selectedOptionId: btn.dataset.mkOpt,
+            isCorrect,
+            attemptCountOnQuestion: this._mistakeTryCount,
+            responseMs: 2500,
+            timestamp: Date.now(),
+          };
+          this.app.store.recordAttempt(m.subject, attempt, q);
+          this.app.growth.syncFromStore(this.app.store);
+          this.app.refreshHud();
+          const fb = body.querySelector('#mk-fb');
+          const act = body.querySelector('#mk-actions');
+          if (isCorrect) {
+            solved = true;
+            btn.classList.add('correct');
+            body.querySelectorAll('[data-mk-opt]').forEach((b) => { b.disabled = true; });
+            if (this._mistakeTryCount === 1) {
+              this.app.sound.playVictory();
+              if (fb) fb.textContent = '🎉 独立一次攻克！这道错题已从靶场消灭！';
+              this._clearMistakeTimer();
+              this._mistakeAutoReturnTimer = setTimeout(() => {
+                if (this._currentHubTab === 'mistakes' && this._activeMistake?.questionId === m.questionId) {
+                  this._activeMistake = null;
+                  this._renderHub('mistakes');
+                }
+              }, 1150);
+            } else {
+              this.app.sound.playSuccess();
+              if (fb) fb.textContent = '✨ 看提示答对啦！先留着再考一次，独立答对就能消灭它~';
+              if (act) {
+                act.innerHTML = `
+                  <button class="action-btn gold" id="mk-retry">🔄 马上独立再试一次</button>
+                  <button class="action-btn secondary" id="mk-back-2">← 返回错题列表</button>
+                `;
+                act.querySelector('#mk-retry')?.addEventListener('click', () => {
+                  this._mistakeTryCount = 0;
+                  this._mistakeTriedWrongIds.clear();
+                  this._renderHub('mistakes');
+                });
+                act.querySelector('#mk-back-2')?.addEventListener('click', () => {
+                  this._activeMistake = null;
+                  this._renderHub('mistakes');
+                });
+              }
+            }
+          } else {
+            btn.classList.add('wrong', 'tried-wrong');
+            btn.disabled = true;
+            this.app.sound.playSoftHint();
+            if (fb) fb.textContent = `💡 提示：${q.hint || '再仔细读一遍题干，看看关键条件哦~'}`;
+          }
+        });
+      });
+      return;
+    }
+
+    body.innerHTML =
+      mistakes.length === 0
+        ? `<div class="mini-card" style="text-align:center;padding:30px;">
+             <div style="font-size:44px;">🌟</div>
+             <h3>太棒了！当前没有待复习的错题！</h3>
+             <p style="color:var(--ink-soft);">闯关时答错的题会自动收进这里，按记忆节奏提醒复习，独立答对一次就消灭它！</p>
+           </div>`
+        : `<div class="modal-grid">
+             ${mistakes
+               .map((m, idx) => {
+                 const q = content.getQuestionById(m.subject, m.questionId);
+                 const sm = constants.SUBJECT_META[m.subject];
+                 return `
+                   <div class="mini-card">
+                     <span class="mission-badge">${sm?.displayName || m.subject} · 错 ${m.wrongCount || 1} 次</span>
+                     <p style="font-weight:800;margin:8px 0 12px;font-size:15px;">${q ? q.prompt : m.questionId}</p>
+                     <button class="action-btn gold" data-drill-idx="${idx}">🎯 攻克这道题</button>
+                   </div>`;
+               })
+               .join('')}
+           </div>`;
+
+    body.querySelectorAll('[data-drill-idx]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this._clearMistakeTimer();
+        this._activeMistake = mistakes[Number(b.dataset.drillIdx)] || null;
+        this._mistakeTryCount = 0;
+        this._mistakeTriedWrongIds = new Set();
+        this._renderHub('mistakes');
+      });
+    });
+  }
+
+  _fillReadingTab(body) {
+    const mission = this.app.store.getTodayMission?.('chinese') || content.getTodayMission('chinese');
+    const story = mission?.chineseReading?.story;
+    const compQ = story?.comprehensionQuestion;
+    const alreadyClaimed = Boolean(
+      mission?.missionId &&
+      (this.app.store.getProfile?.()?.claimedMilestoneIds || []).includes(`${mission.missionId}:chinese_story`)
+    );
+
+    body.innerHTML = story
+      ? `
+        <div class="mini-card" style="margin-bottom:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 style="margin:0;font-size:20px;">《${story.title}》${alreadyClaimed ? ' <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">✅ 今日已领奖</span>' : ''}</h3>
+            <button class="action-btn" id="rd-speak">🔊 朗读范文</button>
+          </div>
+          <p style="line-height:1.9;font-size:16px;margin:12px 0;">${(story.paragraphs || [story.content]).join('</p><p style="line-height:1.9;font-size:16px;margin:8px 0;">')}</p>
+          ${story.writingPoint ? `<div class="mission-feedback">✍️ 写话亮点：${story.writingPoint}</div>` : ''}
+        </div>
+        ${
+          compQ
+            ? `<div class="mini-card">
+                 <strong style="font-size:17px;">🌟 读完小测验：${compQ.prompt}</strong>
+                 <div class="mission-options" style="margin-top:12px;">
+                   ${(compQ.options || []).map((o) => `<button class="opt-btn" data-rd-ok="${o.isCorrect ? '1' : '0'}">${o.label}</button>`).join('')}
+                 </div>
+                 <div id="rd-fb" style="margin-top:10px;font-weight:900;font-size:16px;"></div>
+               </div>`
+            : ''
+        }`
+      : `<div class="mini-card">今日范文整理中~</div>`;
+
+    body.querySelector('#rd-speak')?.addEventListener('click', () => {
+      const txt = (story.paragraphs || [story.content || '']).join('。');
+      this.app.sound.speak(txt, { lang: 'zh-CN' });
+    });
+    let rdDone = false;
+    body.querySelectorAll('[data-rd-ok]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (rdDone) return;
+        const fb = body.querySelector('#rd-fb');
+        if (btn.dataset.rdOk === '1') {
+          rdDone = true;
+          btn.classList.add('correct');
+          body.querySelectorAll('[data-rd-ok]').forEach((b) => { b.disabled = true; });
+          const r = this.app.store.claimChineseStoryReward(mission.missionId);
+          this.app.growth.syncFromStore(this.app.store);
+          this.app.refreshHud();
+          this.app.sound.playSuccess();
+          const stars = r.starsAdded ?? r.grantedStars ?? 0;
+          const parts = r.partsAdded ?? r.grantedParts ?? 0;
+          if (fb) {
+            fb.textContent = r.claimed
+              ? `🎉 答对啦！阅读木屋奖励 ⭐+${stars} 🧱+${parts}`
+              : '🎉 答对啦！今天这篇阅读奖励已经领过啦，重温一遍更棒！';
+          }
+        } else {
+          btn.classList.add('wrong', 'tried-wrong');
+          btn.disabled = true;
+          this.app.sound.playSoftHint();
+          if (fb) fb.textContent = '💡 再读一遍刚才的范文，找找关键句子哦~';
+        }
+      });
+    });
+  }
+
+  _fillPostcardsTab(body, postcards) {
+    body.innerHTML =
+      postcards.length === 0
+        ? `<div class="mini-card" style="text-align:center;padding:28px;">
+             <div style="font-size:40px;">📸</div>
+             <p style="font-weight:800;margin:8px 0 14px;">还没有纪念明信片哦，现在就叫来无人机拍一张吧！</p>
+             <button class="action-btn orange-mega" id="pc-snap-now">📸 马上拍一张</button>
+           </div>`
+        : `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+             <span style="font-size:14px;font-weight:800;color:var(--ink-soft);">共收藏 ${postcards.length} 张生态岛纪念明信片（最多保留最近 10 张）</span>
+             <button class="action-btn gold" id="pc-snap-now" style="min-height:40px;padding:6px 14px;font-size:14px;">📸 再拍一张</button>
+           </div>
+           <div class="modal-grid">
+             ${postcards
+               .map(
+                 (pc) => `
+               <div class="mini-card">
+                 <img class="postcard-img" src="${pc.dataUrl}" alt="${pc.caption}" />
+                 <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+                   <small>${pc.date}</small>
+                   <a class="action-btn" style="text-decoration:none;min-height:38px;padding:6px 12px;font-size:13px;" href="${pc.dataUrl}" download="${pc.id}.jpg">保存照片</a>
+                 </div>
+               </div>`
+               )
+               .join('')}
+           </div>`;
+
+    body.querySelector('#pc-snap-now')?.addEventListener('click', () => {
+      this.close();
+      if (this.app.view !== 'island') this.app.switchView('island');
+      this.app.triggerPhotoDrone();
+    });
+  }
+
+  _renderEyeRest() {
+    let left = 20;
+    this.card.innerHTML = `
+      <div style="text-align:center;padding:18px 12px;">
+        <div style="font-size:56px;margin-bottom:8px;">🌿👀</div>
+        <h2 style="margin:0 0 8px;color:#145c34;">20 分钟小眼睛休息站</h2>
+        <p style="font-size:17px;font-weight:800;color:var(--ink-soft);margin:0 0 18px;">
+          小特工已经专注学习 20 分钟啦！请看看窗外绿树或远方 20 秒，眨眨眼睛放松一下~
+        </p>
+        <div id="eye-rest-count" style="font-size:48px;font-weight:900;color:#1ca365;margin:10px 0 20px;">20 秒</div>
+        <button class="action-btn secondary" id="eye-skip">家长确认提前继续</button>
+      </div>
+    `;
+    this.card.querySelector('#eye-skip')?.addEventListener('click', () => this.close());
+    clearInterval(this._eyeTimer);
+    this._eyeTimer = setInterval(() => {
+      left -= 1;
+      const el = this.card.querySelector('#eye-rest-count');
+      if (left <= 0) {
+        clearInterval(this._eyeTimer);
+        if (el) el.textContent = '✨ 休息完成！';
+        const btn = this.card.querySelector('#eye-skip');
+        if (btn) {
+          btn.textContent = '🚀 继续生态岛冒险';
+          btn.className = 'action-btn orange-mega';
+        }
+      } else if (el) {
+        el.textContent = `${left} 秒`;
+      }
+    }, 1000);
+  }
+
+  _renderGradeModal() {
+    const grades = this.app.getAvailableGrades?.() || [];
+    const activeGrade = this.app.getActiveGrade?.() || 'grade2';
+    const SUBJ_NAMES = {
+      chinese: '🌳 语文',
+      math: '🧱 数学',
+      english: '🗼 英语',
+      science: '🔬 科学',
+      pinyin: '🔥 拼音',
+    };
+
+    const cards = this.app.store.getHomeCards();
+    const py = this.app.getActivePinyinSummary?.() || this.app.store.getPinyinSummary();
+    const pyDone = (py.completedDrillIds || []).length >= (py.totalDrills || 8) ? 1 : 0;
+
+    const getGradeProgressText = (g) => {
+      if (g.id !== activeGrade) return `包含 ${g.subjects.length} 大学科 · 点击切换查看`;
+      const done = cards.filter((c) => g.subjects.includes(c.subject) && (c.progressCurrent || 0) >= (c.progressTotal || 1)).length
+        + (g.subjects.includes('pinyin') ? pyDone : 0);
+      return `今日已完成 ${done}/${g.subjects.length} 站`;
+    };
+
+    this.card.innerHTML = `
+      <div class="modal-header">
+        <div>
+          <h2 style="margin:0;">🎓 选择学习年级</h2>
+          <p style="margin:4px 0 0;font-size:14px;color:var(--ink-soft);font-weight:700;">
+            二年级与四年级学习进度与错题本完全隔离，⭐星光、🧱积木与 3D 换装小屋全年级共享！
+          </p>
+        </div>
+        <button class="action-btn secondary" id="md-close">✕ 关闭</button>
+      </div>
+      <div class="grade-modal-grid">
+        ${grades.map((g) => {
+          const isActive = g.id === activeGrade;
+          const tags = (g.subjects || []).map((s) => `<span class="grade-subj-tag">${SUBJ_NAMES[s] || s}</span>`).join('');
+          return `
+            <button class="grade-card ${g.id} ${isActive ? 'active' : ''}" data-pick-grade="${g.id}">
+              <div class="grade-card-head">
+                <span class="grade-card-title">${g.icon || (g.id === 'grade4' ? '🚀' : '🎒')} ${g.label || g.shortLabel}</span>
+                <span class="grade-status-pill">${isActive ? '✅ 当前激活' : '切换至此年级'}</span>
+              </div>
+              <div style="font-size:13.5px;color:var(--ink-soft);font-weight:700;line-height:1.45;">
+                ${g.desc || ''}
+              </div>
+              <div class="grade-subj-tags">${tags}</div>
+              <div style="font-size:13px;font-weight:900;color:#78532b;margin-top:2px;">
+                📊 ${getGradeProgressText(g)}
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    this.card.querySelector('#md-close')?.addEventListener('click', () => this.close());
+    this.card.querySelectorAll('[data-pick-grade]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const picked = btn.dataset.pickGrade;
+        this.app.sound?.playPop?.();
+        this.close();
+        if (picked !== activeGrade) {
+          await this.app.setActiveGrade(picked);
+        }
+      });
+    });
+  }
+}

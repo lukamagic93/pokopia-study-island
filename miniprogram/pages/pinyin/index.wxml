@@ -1,0 +1,41 @@
+<view class="page-shell">
+  <view class="panel accent-pinyin">
+    <text class="heading">拼音积木熔炉</text>
+    <text wx:if="{{item || reward}}" class="caption">{{drillTitle}}</text>
+    <text wx:else class="caption">已掌握 {{summary.masteredCount}} / {{summary.totalWords}} 字</text>
+  </view>
+  <view class="panel" wx:if="{{reward}}">
+    <text class="section-title">这组练完了</text>
+    <text class="body-text">{{reward.claimed ? ('获得 ' + reward.starsAdded + ' 颗星、' + reward.partsAdded + ' 个零件') : '本组的首通奖励已领取'}}</text>
+    <button class="action primary" bindtap="showDrills">返回拼音特训</button>
+  </view>
+  <block wx:elif="{{item}}">
+    <view class="panel">
+      <text class="caption">第 {{index + 1}} / {{total}} 字</text>
+      <text class="hanzi">{{item.hanzi}}</text>
+      <text class="section-title">{{item.wordContext}}</text>
+      <text class="body-text">{{item.meaningHint}}</text>
+    </view>
+    <view class="panel" wx:for="{{groups}}" wx:for-item="group" wx:key="id">
+      <text class="section-title">{{group.title}}</text>
+      <view class="tabs">
+        <button wx:for="{{group.choices}}" wx:key="index" class="action {{item.selected ? 'active' : ''}}"
+          data-group="{{group.id}}" data-index="{{item.index}}" disabled="{{feedback.correct}}" bindtap="selectChoice">{{item.label}}</button>
+      </view>
+    </view>
+    <view class="feedback {{feedback.correct ? 'feedback-good' : ''}}" wx:if="{{feedback}}">
+      <text class="body-text">{{feedback.message}}</text>
+    </view>
+    <button wx:if="{{feedback.correct}}" class="action primary" bindtap="nextWord">{{index + 1 === total ? '完成这组' : '下一个字'}}</button>
+    <button wx:else class="action primary" disabled="{{!ready}}" bindtap="checkWord">检查拼音</button>
+    <button class="action" bindtap="showDrills">返回特训列表</button>
+  </block>
+  <block wx:else>
+    <view class="panel" wx:for="{{drills}}" wx:key="id">
+      <text class="section-title">{{item.title}}</text>
+      <text class="body-text">{{item.subtitle}}</text>
+      <text class="caption">{{item.count}} 字{{item.completed ? ' · 已完成' : ''}}</text>
+      <button class="action primary" data-id="{{item.id}}" bindtap="startDrill">{{item.completed ? '再练一组' : '开始特训'}}</button>
+    </view>
+  </block>
+</view>

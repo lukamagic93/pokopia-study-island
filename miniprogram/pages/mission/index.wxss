@@ -1,0 +1,44 @@
+@import "../shared/workspace.wxss";
+
+.mission-header {
+  margin-bottom: 12rpx;
+}
+
+.mission-header .action {
+  flex: 0 0 auto;
+}
+
+.mission-tools {
+  margin: 0 0 18rpx;
+}
+
+.knowledge-card {
+  margin-top: 20rpx;
+}
+
+.question-panel {
+  margin-top: 20rpx;
+}
+
+.question-text {
+  color: #17283f;
+  font-size: 37rpx;
+  font-weight: 750;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+
+.ruby {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: bottom;
+  min-width: 36rpx;
+}
+
+.pinyin {
+  color: #415c79;
+  font-size: 21rpx;
+  font-weight: 600;
+  line-height: 1;
+}

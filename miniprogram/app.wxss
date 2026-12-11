@@ -1,0 +1,26 @@
+/* 全局设计令牌：面向 7-8 岁二年级儿童的高明度积木潮玩视觉系统 */
+page {
+  --bg-sky: #EAF6FF;
+  --bg-cream: #FFF9EE;
+  --card-surface: #FFFFFF;
+  --ink-primary: #1F2A44;
+  --ink-secondary: #5B6B8C;
+  --duck-yellow: #FFB81C;
+  --duck-orange: #FF6B2B;
+  --chinese-green: #22B573;
+  --math-blue: #2F80ED;
+  --english-purple: #7B61FF;
+  --danger-soft: #FF785A;
+  --success-bright: #19C37D;
+  --radius-card: 28rpx;
+  --radius-pill: 999rpx;
+  --touch-min: 112rpx; /* >= 56pt 儿童大热区规范 */
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  background-color: var(--bg-cream);
+  color: var(--ink-primary);
+  box-sizing: border-box;
+}
+
+view, text, button {
+  box-sizing: border-box;
+}

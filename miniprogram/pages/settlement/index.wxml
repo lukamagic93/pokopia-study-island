@@ -1,0 +1,34 @@
+<view class="page-shell">
+  <block wx:if="{{report}}">
+    <view class="panel accent-{{report.subject}}">
+      <text class="caption">{{subjectName}} · {{title}}</text>
+      <text class="heading">{{report.isSegmentOnly ? '前 5 题已完成' : '本关完成'}}</text>
+      <text class="body-text">首答正确 {{report.firstTryCorrectInBlock}} / {{report.answeredInBlock}} 题</text>
+      <text class="reward" wx:if="{{report.isReplayWithoutNewReward}}">复习模式 · 熟练度 UP</text>
+      <text class="reward" wx:else>获得 {{report.newlyEarnedStars}} 颗星、{{report.newlyEarnedParts}} 个零件</text>
+    </view>
+
+    <view class="panel">
+      <text class="section-title">今天学会了什么</text>
+      <view class="point row between" wx:for="{{report.learnedPoints}}" wx:key="knowledgePointId">
+        <text>{{item.name}}</text>
+        <text class="caption level">{{item.badge === 'mastered' ? '已掌握' : '继续练习'}}</text>
+      </view>
+    </view>
+
+    <view class="panel" wx:if="{{reviewQuestions.length}}">
+      <text class="section-title">可以回看的题</text>
+      <button class="action" wx:for="{{reviewQuestions}}" wx:key="id" data-id="{{item.id}}" bindtap="reviewQuestion">{{item.label}}</button>
+    </view>
+
+    <button wx:if="{{report.hasNextSegment}}" class="action primary" bindtap="continueSegment">继续后 5 题（第 {{report.nextQuestionNumber}} 题）</button>
+    <view class="action-row">
+      <button class="action" bindtap="stopForNow">先到这里</button>
+      <button class="action" bindtap="returnToSubjects">返回选科</button>
+    </view>
+  </block>
+  <view class="panel" wx:else>
+    <text class="body-text">请在闯关完成后查看结算。</text>
+    <button class="action primary" bindtap="returnToSubjects">返回选科</button>
+  </view>
+</view>

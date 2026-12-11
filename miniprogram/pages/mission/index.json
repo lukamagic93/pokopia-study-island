@@ -1,0 +1,6 @@
+{
+  "navigationBarTitleText": "学科闯关",
+  "usingComponents": {
+    "battle-stage": "../../components/battle-stage/index"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "checkJs": true,
+    "allowJs": true,
+    "strictNullChecks": true,
+    "noEmit": true,
+    "baseUrl": "."
+  },
+  "include": [
+    "miniprogram/**/*.js",
+    "miniprogram/**/*.d.ts",
+    "tests/**/*.js",
+    "scripts/**/*.js"
+  ]
+}

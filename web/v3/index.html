@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#52b6ff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="积木特工队" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <title>积木特工队 · 生态岛</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../vendor/three/build/three.module.js",
+        "three/addons/": "../vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Full-viewport 3D Pokopia Diorama Canvas -->
+  <canvas id="pokopia-canvas"></canvas>
+
+  <!-- Loading Overlay -->
+  <div id="loading-screen" class="loading-screen">
+    <div class="loading-card">
+      <div class="loading-badge">🏝️ 积木特工队 · 生态岛</div>
+      <h1 class="loading-title">积木特工队 · 生态岛</h1>
+      <p id="loading-status" class="loading-sub">正在搭好积木生态岛，小特工马上出发...</p>
+      <div class="loading-bar"><div id="loading-fill" class="loading-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Projected 3D Island Landmark Floating Badges (Progress Embedded + Safe-Viewport Clamped) -->
+  <div id="landmark-labels" class="landmark-labels"></div>
+
+  <!-- Top Minimal Nintendo HUD (Unified Expandable Quest Progress Capsule — Zero Redundant Clutter + iPad Safe!) -->
+  <header id="top-hud" class="top-hud hidden">
+    <div class="hud-left">
+      <button id="btn-hero-quick" class="pill pill-hero" title="一键切换主角 / 前往换装台">
+        <span id="hud-hero-emoji">🦆</span>
+        <span id="hud-hero-name">战术小黄鸭</span>
+      </button>
+      <button id="btn-grade-switch" class="pill pill-grade" title="切换二年级 / 四年级学习内容">
+        <span id="hud-grade-icon">🎒</span>
+        <span id="hud-grade-label">二年级</span>
+        <span class="grade-caret">▾</span>
+      </button>
+      <div class="pill pill-stats">
+        <span>⭐ <strong id="hud-stars">0</strong></span>
+        <span class="sep">|</span>
+        <span>🧱 <strong id="hud-parts">0</strong></span>
+        <span class="sep">|</span>
+        <span>🎁 <strong id="hud-capsules">0</strong></span>
+      </div>
+    </div>
+
+    <!-- Single Clean Quest Progress Pill + Expandable 5-Subject Quick-Jump Popover -->
+    <div id="quest-hub-wrap" class="quest-hub-wrap">
+      <button id="btn-quest-hub" class="quest-hub-pill" aria-expanded="false">
+        <span id="quest-hub-text">🎯 今日冒险 0/5 · 下一站：语文</span>
+        <span class="quest-hub-caret">▾</span>
+      </button>
+      <nav id="subject-popover" class="subject-popover hidden" aria-label="学科快捷传送">
+        <button class="subj-pill subj-chinese" data-subj="chinese">🌳 语文 <small id="prog-chinese">0/5</small></button>
+        <button class="subj-pill subj-math" data-subj="math">🧱 数学 <small id="prog-math">0/10</small></button>
+        <button class="subj-pill subj-english" data-subj="english">🗼 英语 <small id="prog-english">0/5</small></button>
+        <button class="subj-pill subj-science" data-subj="science">🔬 科学 <small id="prog-science">0/5</small></button>
+        <button class="subj-pill subj-pinyin" data-subj="pinyin">🔥 拼音 <small id="prog-pinyin">0/8</small></button>
+      </nav>
+    </div>
+
+    <div class="hud-right">
+      <button id="btn-climate" class="pill pill-icon" title="切换生态岛天气">☀️ 晴天</button>
+      <button id="btn-sound" class="pill pill-icon" title="开关声音" aria-label="开关声音">🔊</button>
+      <div id="eye-timer" class="pill pill-eye" title="每 20 分钟提醒休息小眼睛">👀 00:00</div>
+    </div>
+  </header>
+
+  <!-- Toast & Big Joyful Hit Celebration Banner -->
+  <div id="toast-banner" class="toast-banner hidden"></div>
+  <div id="fx-cheer-banner" class="fx-cheer-banner hidden"></div>
+
+  <!-- Contextual Side / Bottom Panels (Wardrobe / Mission Stage / Pinyin Forge / Cozy House) -->
+  <div id="wardrobe-stage-bar" class="wardrobe-stage-bar hidden" aria-label="视角与动作控制"></div>
+  <section id="wardrobe-panel" class="side-panel hidden" aria-label="换装台"></section>
+  <section id="mission-panel" class="mission-overlay hidden" aria-label="闯关互动"></section>
+  <section id="house-panel" class="house-dock hidden" aria-label="温馨小屋装扮"></section>
+  <section id="drone-overlay" class="drone-overlay hidden" aria-label="无人机拍照"></section>
+
+  <!-- Modal Layer (Unified Growth Center: Reading / Mistakes / Blind-Box / Parent Market / Postcards / Eye Rest) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-card" class="modal-card" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <!-- Streamlined 4-Core Pokopia Navigation Dock (Zero Clutter, Huge Plush Touch Targets!) -->
+  <footer id="bottom-dock" class="bottom-dock hidden">
+    <button class="dock-btn" data-view="wardrobe">🎒 换装台</button>
+    <button class="dock-btn" data-view="house">🏠 温馨小屋</button>
+    <button class="dock-btn dock-growth" data-view="growth">🏆 成长中心 <span id="dock-growth-badge" class="dock-badge hidden">0</span></button>
+    <button class="dock-btn dock-drone" id="btn-photo-drone">📸 无人机拍照</button>
+  </footer>
+
+  <!-- Existing 30/30-tested Zero-Dependency Learning Core & Verified Grade-2 Textbook Content -->
+  <script src="../engine-bundle.js"></script>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

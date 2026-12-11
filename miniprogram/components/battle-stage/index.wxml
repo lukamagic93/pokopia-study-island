@@ -1,0 +1,21 @@
+<view class="battle-stage-shell theme-{{subject}}">
+  <canvas
+    type="2d"
+    id="battleCanvas"
+    class="battle-canvas"
+    bindtap="onCanvasTap"
+  />
+
+  <!-- 顶部轻量化浮标：不遮挡中央积木鸭、瞄准线与目标靶区 -->
+  <view class="stage-hud-top">
+    <view class="world-badge">
+      <view class="world-dot dot-{{subject}}"></view>
+      <text class="world-name">{{worldName}}</text>
+      <text class="world-step">{{displayStep}}/{{safeTotalSteps}}</text>
+    </view>
+
+    <view wx:if="{{statusPillText}}" class="status-pill pill-{{statusPillTone}}">
+      <text class="status-pill-text">{{statusPillText}}</text>
+    </view>
+  </view>
+</view>

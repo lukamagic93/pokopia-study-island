@@ -1,0 +1,6 @@
+@import "../shared/workspace.wxss";
+
+.highlight {
+  background: #fff0b2;
+  color: #473100;
+}
