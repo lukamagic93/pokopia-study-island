@@ -60,6 +60,7 @@ export class ModalsController {
     else if (type === 'market') this._renderHub('market');
     else if (type === 'eyerest') this._renderEyeRest();
     else if (type === 'grade') this._renderGradeModal();
+    else if (type === 'install') this._renderInstallGuideModal();
     else {
       // Smart default tab: if unopened capsules == 0 and there are due mistakes, land directly on Mistakes!
       this.app.growth.syncFromStore(this.app.store);
@@ -754,5 +755,54 @@ export class ModalsController {
         }
       });
     });
+  }
+
+  _renderInstallGuideModal() {
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+
+    const stepsHtml = isIOS
+      ? `
+        <div class="mini-card" style="background:linear-gradient(180deg,#f5fbff,#e8f5ff);border-color:#93c5fd;">
+          <h3 style="margin:0 0 10px;font-size:17px;">🍎 iPad / iPhone 2 步添加到桌面</h3>
+          <ol style="margin:0;padding-left:20px;line-height:1.9;font-size:15px;font-weight:800;">
+            <li>点 Safari 浏览器顶部的 <strong>「分享」按钮（方框带向上箭头 ⬆️）</strong></li>
+            <li>往下滑找到并点 <strong>「添加到主屏幕」</strong> → 点右上角 <strong>「添加」</strong></li>
+          </ol>
+        </div>`
+      : `
+        <div class="mini-card" style="background:linear-gradient(180deg,#f5fbff,#e8f5ff);border-color:#93c5fd;margin-bottom:12px;">
+          <h3 style="margin:0 0 10px;font-size:17px;">📱 安卓 / 荣耀平板 2 步装到桌面</h3>
+          <ol style="margin:0;padding-left:20px;line-height:1.9;font-size:15px;font-weight:800;">
+            <li>点浏览器右上角或底部的菜单 <strong>「⋮」/「⋯」/「≡」</strong></li>
+            <li>选择 <strong>「安装应用」</strong> 或 <strong>「添加到桌面 / 主屏幕」</strong> → 点确认</li>
+          </ol>
+        </div>
+        <div class="mini-card" style="background:#fff7e3;border-color:#f0c975;">
+          <strong style="display:block;margin-bottom:6px;font-size:14.5px;color:#783c00;">💡 荣耀 / 华为平板小贴士</strong>
+          <div style="font-size:13.5px;line-height:1.7;color:var(--ink-soft);font-weight:700;">
+            • 如果点完桌面没出现图标，去系统 <strong>「设置 → 应用管理 → 当前浏览器 → 权限」</strong> 打开 <strong>「创建桌面快捷方式」</strong> 再试一次即可。<br/>
+            • 想要<strong>全屏无地址栏</strong>的 App 体验，推荐在应用市场装一个 <strong>Edge</strong> 或 <strong>Chrome</strong> 浏览器打开本页面再点「装到桌面」。
+          </div>
+        </div>`;
+
+    this.card.innerHTML = `
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img src="./icon-192.png" alt="积木特工队图标" style="width:48px;height:48px;border-radius:12px;border:2px solid #e5cca8;" />
+          <div>
+            <h2 style="margin:0;">📲 把小黄鸭装到桌面</h2>
+            <div style="font-size:13.5px;color:var(--ink-soft);font-weight:700;">添加后点桌面图标就能像 App 一样一键进岛，进度自动保存！</div>
+          </div>
+        </div>
+        <button class="action-btn secondary" id="md-close">✕ 关闭</button>
+      </div>
+      ${stepsHtml}
+      <div style="margin-top:14px;text-align:right;">
+        <button class="action-btn" id="md-ok">知道了，马上去添加</button>
+      </div>
+    `;
+    this.card.querySelector('#md-close')?.addEventListener('click', () => this.close());
+    this.card.querySelector('#md-ok')?.addEventListener('click', () => this.close());
   }
 }

@@ -69,6 +69,8 @@ class PokopiaApp {
     this._wardrobePresetsOpen = false;
     this._houseResetArmed = false;
     this._houseResetTimer = null;
+    this._deferredInstallPrompt = null;
+    this._setupPwaInstall();
 
     // Independent V3 extra-cosmetic slot overrides & step-by-step soldier progression unlocks (never mutates frozen core!)
     this.v3UnlockedIds = this._loadV3Unlocks();
@@ -341,6 +343,11 @@ class PokopiaApp {
       this.openModal('grade');
     });
 
+    document.getElementById('btn-install-app')?.addEventListener('click', () => {
+      this.sound.playPop();
+      this.triggerInstallApp();
+    });
+
     document.getElementById('btn-climate')?.addEventListener('click', () => {
       const c = this.engine.cycleClimate();
       const btn = document.getElementById('btn-climate');
@@ -502,6 +509,63 @@ class PokopiaApp {
     return null;
   }
 
+  _isStandaloneApp() {
+    return (
+      window.matchMedia?.('(display-mode: standalone)')?.matches ||
+      window.navigator?.standalone === true
+    );
+  }
+
+  _isTouchTabletOrMobile() {
+    const ua = navigator.userAgent || '';
+    return (
+      /(iPad|iPhone|iPod|Android|HarmonyOS|Mobile|Tablet)/i.test(ua) ||
+      (navigator.maxTouchPoints || 0) > 0
+    );
+  }
+
+  _setupPwaInstall() {
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      this._deferredInstallPrompt = e;
+      this._updateInstallButtonVisibility();
+    });
+    window.addEventListener('appinstalled', () => {
+      this._deferredInstallPrompt = null;
+      this._updateInstallButtonVisibility();
+      this.showCheerBanner('🎉 已装到桌面！下次点小黄鸭图标直接全屏开玩！', 3200);
+    });
+  }
+
+  _updateInstallButtonVisibility() {
+    const btn = document.getElementById('btn-install-app');
+    if (!btn) return;
+    const canShow =
+      this.view === 'island' &&
+      !this._isStandaloneApp() &&
+      (Boolean(this._deferredInstallPrompt) || this._isTouchTabletOrMobile());
+    btn.classList.toggle('hidden', !canShow);
+  }
+
+  async triggerInstallApp() {
+    if (this._deferredInstallPrompt) {
+      const promptEvent = this._deferredInstallPrompt;
+      this._deferredInstallPrompt = null;
+      try {
+        await promptEvent.prompt();
+        const choice = await promptEvent.userChoice;
+        if (choice?.outcome === 'accepted') {
+          this.showToast('📲 正在为你生成桌面小黄鸭图标...', 2400);
+        }
+      } catch (_e) {
+        this.openModal('install');
+      }
+      this._updateInstallButtonVisibility();
+      return;
+    }
+    this.openModal('install');
+  }
+
   _registerServiceWorker() {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
@@ -605,6 +669,7 @@ class PokopiaApp {
     document.getElementById('btn-hero-quick')?.classList.toggle('hidden', nextView === 'mission' || nextView === 'wardrobe');
 
     this.view = nextView;
+    this._updateInstallButtonVisibility();
     document.querySelectorAll('.dock-btn[data-view]').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === nextView);
     });

@@ -155,6 +155,12 @@ button.pill:active {
   border-bottom-color: #3da867;
   color: #145c34;
 }
+.pill-install {
+  background: linear-gradient(180deg, #e6f4ff, #c7e6ff);
+  border-color: #6ab5f7;
+  border-bottom-color: #3584d4;
+  color: #10457a;
+}
 
 /* Equal-Entry 4 Subject + Pinyin Plush Teleport Capsules (ZERO WHITE BORDER — Pure Saturated Toy Pills!) */
 .subj-pill {
