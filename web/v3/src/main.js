@@ -57,6 +57,8 @@ class PokopiaApp {
 
     this.view = 'island';
     this.worlds = {};
+    this._worldInitPromises = {};
+    this._viewSwitchSeq = 0;
     this.combatCtx = null;
     this.startEpoch = Date.now();
     this.eyeWarningShown = false;
@@ -243,10 +245,13 @@ class PokopiaApp {
       const heroId = this.getActiveHeroId();
       const gearIds = this.getEquippedGearIds();
 
-      setProgress(22, '正在唤醒小黄鸭和生态岛小伙伴...');
-      await this.assets.preloadCoreAssets(heroId);
+      setProgress(15, '正在唤醒小黄鸭和生态岛小伙伴...');
+      await this.assets.preloadCoreAssets(heroId, gearIds, (done, total) => {
+        const pct = 15 + Math.round((done / Math.max(1, total)) * 55);
+        setProgress(pct, `正在加载生态岛场景（${done}/${total}）...`);
+      });
 
-      setProgress(48, '正在搭好阳光生态岛和五座学科地标...');
+      setProgress(76, '正在搭好阳光生态岛和五座学科地标...');
       this.worlds.island = new IslandWorld(this.engine, this.assets, this.sound, {
         onLandmarkEnter: (id) => this.openSubject(id),
         onEasterEggClick: () => {
@@ -257,34 +262,7 @@ class PokopiaApp {
       this.worlds.island.setActiveGrade(this.getActiveGrade(), this.getSubjectsForGrade());
       this.engine.worldRoot.add(this.worlds.island.group);
 
-      setProgress(65, '正在布置换装台与学科冒险舞台...');
-      this.worlds.wardrobe = new WardrobeStage(this.engine, this.assets, this.sound);
-      await this.worlds.wardrobe.init(heroId, gearIds);
-      this.engine.worldRoot.add(this.worlds.wardrobe.group);
-
-      this.worlds.mission = new SubjectStageWorld(this.engine, this.assets, this.sound);
-      await this.worlds.mission.init(heroId, gearIds);
-      this.engine.worldRoot.add(this.worlds.mission.group);
-
-      setProgress(84, '正在整理温馨小屋和拍照无人机...');
-      this.worlds.house = new CozyHouseWorld(this.engine, this.assets, this.sound, {
-        getActiveGrade: () => this.getActiveGrade(),
-        onAllyFact: (fact) => this.showToast(`💖 ${fact}`, 4800),
-        onLayoutChanged: (n, action) => {
-          if (action === 'ally_blocked') this.showToast('🦆 小动物正站在这儿呢，换个空地板格子摆吧~', 2200);
-          else if (action === 'oob') this.showToast('🧱 离墙壁太近啦，往屋里挪一格再摆哦~', 2000);
-          else if (action === 'removed') this.showToast(`🧹 已收起家具（剩余 ${n} 件，点「撤销」可找回）`, 2200);
-          else if (action === 'moved') this.showToast('✨ 家具已移到新位置并自动保存！', 2000);
-          else if (action === 'placed') this.showToast(`🏠 家具摆好啦（共 ${n} 件）`, 1800);
-          this._renderHouseDock();
-        },
-        onModeChanged: () => this._renderHouseDock(),
-      });
-      await this.worlds.house.init();
-      await this.worlds.house.syncHeroGear(heroId, gearIds);
-      this.worlds.house.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
-      this.engine.worldRoot.add(this.worlds.house.group);
-
+      // Wardrobe, Mission Stages, and Cozy House initialize lazily on first click -> ultra-fast first paint!
       this.photoDrone = new PhotoDroneController(this.engine, this.assets, this.sound);
       await this.photoDrone.init();
 
@@ -300,10 +278,11 @@ class PokopiaApp {
 
       this._bindHudEvents();
       this.refreshHud();
-      this.switchView('island');
+      await this.switchView('island');
       this.engine.start();
 
       setInterval(() => this._tickEyeTimer(), 1000);
+      this._registerServiceWorker();
 
       setProgress(100, '欢迎来到积木特工队生态岛！');
       setTimeout(() => {
@@ -523,7 +502,81 @@ class PokopiaApp {
     return null;
   }
 
-  switchView(nextView) {
+  _registerServiceWorker() {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (location.protocol !== 'https:' && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
+    navigator.serviceWorker.register('../sw.js', { scope: '../' }).catch(() => {});
+  }
+
+  async ensureWardrobe() {
+    if (this.worlds.wardrobe) return this.worlds.wardrobe;
+    if (!this._worldInitPromises.wardrobe) {
+      this._worldInitPromises.wardrobe = (async () => {
+        const w = new WardrobeStage(this.engine, this.assets, this.sound);
+        await w.init(this.getActiveHeroId(), this.getEquippedGearIds());
+        this.engine.worldRoot.add(w.group);
+        this.worlds.wardrobe = w;
+        return w;
+      })();
+    }
+    return this._worldInitPromises.wardrobe;
+  }
+
+  async ensureMissionWorld() {
+    if (this.worlds.mission) return this.worlds.mission;
+    if (!this._worldInitPromises.mission) {
+      this._worldInitPromises.mission = (async () => {
+        const w = new SubjectStageWorld(this.engine, this.assets, this.sound);
+        await w.init(this.getActiveHeroId(), this.getEquippedGearIds());
+        this.engine.worldRoot.add(w.group);
+        this.worlds.mission = w;
+        return w;
+      })();
+    }
+    return this._worldInitPromises.mission;
+  }
+
+  async ensureHouse() {
+    if (this.worlds.house) return this.worlds.house;
+    if (!this._worldInitPromises.house) {
+      this._worldInitPromises.house = (async () => {
+        const w = new CozyHouseWorld(this.engine, this.assets, this.sound, {
+          getActiveGrade: () => this.getActiveGrade(),
+          onAllyFact: (fact) => this.showToast(`💖 ${fact}`, 4800),
+          onLayoutChanged: (n, action) => {
+            if (action === 'ally_blocked') this.showToast('🦆 小动物正站在这儿呢，换个空地板格子摆吧~', 2200);
+            else if (action === 'oob') this.showToast('🧱 离墙壁太近啦，往屋里挪一格再摆哦~', 2000);
+            else if (action === 'removed') this.showToast(`🧹 已收起家具（剩余 ${n} 件，点「撤销」可找回）`, 2200);
+            else if (action === 'moved') this.showToast('✨ 家具已移到新位置并自动保存！', 2000);
+            else if (action === 'placed') this.showToast(`🏠 家具摆好啦（共 ${n} 件）`, 1800);
+            this._renderHouseDock();
+          },
+          onModeChanged: () => this._renderHouseDock(),
+        });
+        await w.init();
+        await w.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
+        w.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
+        this.engine.worldRoot.add(w.group);
+        this.worlds.house = w;
+        return w;
+      })();
+    }
+    return this._worldInitPromises.house;
+  }
+
+  async switchView(nextView) {
+    const seq = ++this._viewSwitchSeq;
+    if (nextView === 'wardrobe' && !this.worlds.wardrobe) {
+      this.showToast('🎒 正在打开换装台...', 1500);
+      await this.ensureWardrobe();
+    } else if (nextView === 'house' && !this.worlds.house) {
+      this.showToast('🏠 正在整理温馨小屋...', 1800);
+      await this.ensureHouse();
+    } else if (nextView === 'mission' && !this.worlds.mission) {
+      await this.ensureMissionWorld();
+    }
+    if (seq !== this._viewSwitchSeq) return;
+
     this.closeModal();
     this.closePhotoDrone();
     this.tryOnOverrides = {};

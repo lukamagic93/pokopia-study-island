@@ -219,44 +219,45 @@ export class PokopiaAssetManager {
   }
 
   /**
-   * Tier-1 Instant Boot Preload: only load essential Island + active hero + allies + 5 setpieces first!
-   * Tier-2 (extra wardrobe gear, furniture, drone) warms lazily in background or on demand.
+   * Lean First-Paint Preload: ONLY load essential Island assets (active hero look + 2 allies + 6 voxels + 5 setpieces).
+   * Extra HQ skins, modular gear, Cozy House furniture, and Photo Drone load strictly on-demand — zero bandwidth choking!
    */
-  async preloadCoreAssets(activeHeroId = 'duck') {
-    const heroFile = HERO_TO_ASSET[activeHeroId] || HERO_TO_ASSET.duck;
-    const defaultHq = resolveHqSkin(activeHeroId, []);
-    const tier1 = [
-      heroFile,
-      ...(defaultHq ? [defaultHq.file] : []),
+  async preloadCoreAssets(activeHeroId = 'duck', equippedGearIds = [], onProgress = null) {
+    const hqSpec = resolveHqSkin(activeHeroId, equippedGearIds);
+    const heroAsset = hqSpec ? hqSpec.file : (HERO_TO_ASSET[activeHeroId] || HERO_TO_ASSET.duck);
+    const modularGearFiles = hqSpec
+      ? []
+      : (equippedGearIds || [])
+          .map((id) => GEAR_TO_ASSET[id]?.file)
+          .filter(Boolean);
+    const tier1 = Array.from(new Set([
+      heroAsset,
+      ...modularGearFiles,
       HERO_TO_ASSET.pigeon,
       HERO_TO_ASSET.penguin,
       ...Object.values(VOXEL_TO_ASSET),
       ...Object.values(SETPIECE_TO_ASSET),
-    ];
-    await Promise.all(tier1.map((f) => this.loadGLB(f)));
-    // Quietly warm Tier-2 HQ skins & modular gear in background without blocking first render!
-    const tier2 = [
-      ...Object.values(HERO_TO_ASSET),
-      ...HQ_SKIN_CATALOG.map((s) => s.file),
-      ...Object.values(GEAR_TO_ASSET).map((g) => g.file),
-      'prop_photo_drone.glb',
-    ].filter((f) => !this.cache.has(f));
-    setTimeout(() => {
-      tier2.forEach((f) => this.loadGLB(f).catch(() => {}));
-    }, 900);
+    ]));
+    let done = 0;
+    const total = tier1.length;
+    await Promise.all(
+      tier1.map((f) =>
+        this.loadGLB(f).then((res) => {
+          done += 1;
+          onProgress?.(done, total);
+          return res;
+        })
+      )
+    );
   }
 
   /**
-   * Spawn a cloned character with AnimationMixer, soft contact shadow disk, and zero-hack SOCKET_* equipment helper!
+   * Spawn a cloned character with lazy modular base rig + 2K HQ figurine wrapper (only fetches base GLB when modular mode is needed!).
    */
   async createCharacterInstance(charId, equippedGearIds = []) {
     const file = HERO_TO_ASSET[charId] || HERO_TO_ASSET.duck;
-    const gltf = await this.loadGLB(file);
     const root = new THREE.Group();
     root.name = `CharInstance_${charId}`;
-
-    const model = gltf.scene.clone(true);
-    root.add(model);
 
     // Dedicated wrapper for 2K PBR 60k-tri HQ Blind-Box Figurines (normalized height=1.0 -> scaled 1.98x, feet at Y=0!)
     const hqWrap = new THREE.Group();
@@ -266,6 +267,44 @@ export class PokopiaAssetManager {
     let activeHqFile = null;
     let usingHq = false;
     let hqLoadSeq = 0;
+
+    // Lazy modular base rig state (skipped on first paint when wearing an HQ figurine -> saves 1.1 MB!)
+    let model = null;
+    let mixer = null;
+    const actions = {};
+    const sockets = {};
+    const vestMeshes = [];
+    let currentAnim = null;
+
+    const ensureBaseModel = async () => {
+      if (model) return model;
+      const gltf = await this.loadGLB(file);
+      if (model) return model;
+      model = gltf.scene.clone(true);
+      root.add(model);
+
+      ['SOCKET_Head', 'SOCKET_Eyes', 'SOCKET_Back', 'SOCKET_HandR', 'SOCKET_HandL'].forEach((sName) => {
+        const found = model.getObjectByName(sName);
+        if (found) sockets[sName] = found;
+      });
+
+      model.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        if (o.material.aoMap) o.material.aoMapIntensity = 1.15;
+        if (o.material.normalScale) o.material.normalScale.set(0.32, 0.32);
+        const nm = o.name || '';
+        if (nm.includes('_Vest')) {
+          o.material = o.material.clone();
+          vestMeshes.push({ mesh: o, origColor: o.material.color.clone(), origMap: o.material.map });
+        }
+      });
+
+      mixer = new THREE.AnimationMixer(model);
+      for (const clip of gltf.animations || []) {
+        actions[clip.name] = mixer.clipAction(clip);
+      }
+      return model;
+    };
 
     // Procedural spring animation state for static 60k-tri HQ Blind-Box figurines (Idle / Walk / Cheer / Cast)
     const procAnim = { name: 'Idle', loop: true, t: Math.random() * 6.0 };
@@ -282,26 +321,6 @@ export class PokopiaAssetManager {
     shadowDisk.rotation.x = -Math.PI / 2;
     shadowDisk.position.y = 0.012;
     root.add(shadowDisk);
-
-    // Locate Blender-authored co-origin sockets (including SOCKET_HandL for Rock-Orange Octagonal Shield!)
-    const sockets = {};
-    ['SOCKET_Head', 'SOCKET_Eyes', 'SOCKET_Back', 'SOCKET_HandR', 'SOCKET_HandL'].forEach((sName) => {
-      const found = model.getObjectByName(sName);
-      if (found) sockets[sName] = found;
-    });
-
-    // Save original vest mesh materials & tune Cycles-baked AO + micro-velvet clay normal map!
-    const vestMeshes = [];
-    model.traverse((o) => {
-      if (!o.isMesh || !o.material) return;
-      if (o.material.aoMap) o.material.aoMapIntensity = 1.15;
-      if (o.material.normalScale) o.material.normalScale.set(0.32, 0.32);
-      const nm = o.name || '';
-      if (nm.includes('_Vest')) {
-        o.material = o.material.clone();
-        vestMeshes.push({ mesh: o, origColor: o.material.color.clone(), origMap: o.material.map });
-      }
-    });
 
     const applyClassVestTheme = (gearIds = []) => {
       // Stage 0 Casual Island Explorer Outfit when wearing NO tactical/classic helmet or soldier gear!
@@ -370,19 +389,11 @@ export class PokopiaAssetManager {
       }
     };
 
-    // AnimationMixer + clips map (modular rig + real 2K HQ skeletal rig!)
-    const mixer = new THREE.AnimationMixer(model);
-    const actions = {};
-    for (const clip of gltf.animations || []) {
-      actions[clip.name] = mixer.clipAction(clip);
-    }
-
     let hqMixer = null;
     let hqActions = {};
     let currentHqAnim = null;
     let hasHqAnims = false;
 
-    let currentAnim = null;
     const playHqAnim = (name, loop = true, fadeSec = 0.16) => {
       if (!hqMixer || !hasHqAnims) return false;
       const next = hqActions[name] || hqActions.Idle;
@@ -469,15 +480,18 @@ export class PokopiaAssetManager {
         }
         usingHq = true;
         hqWrap.visible = true;
-        model.visible = false;
+        if (model) model.visible = false;
         if (hasHqAnims) playHqAnim(procAnim.name || 'Idle', procAnim.loop, 0);
         return;
       }
 
       // Modular 5-Socket Mix-and-Match / Casual Sweater Mode!
+      await ensureBaseModel();
+      if (seq !== hqLoadSeq) return;
       usingHq = false;
       hqWrap.visible = false;
       model.visible = true;
+      playAnim(procAnim.name || 'Idle', procAnim.loop, 0);
 
       // Clear previous gear from sockets
       for (const [, node] of attachedGear) {
@@ -587,7 +601,7 @@ export class PokopiaAssetManager {
             hqWrap.rotation.set(0, Math.sin(t * 1.1) * 0.04, Math.sin(t * 1.3) * 0.025);
             hqWrap.scale.set(sxz, sy, sxz);
           }
-        } else {
+        } else if (mixer) {
           mixer.update(dt);
         }
       },

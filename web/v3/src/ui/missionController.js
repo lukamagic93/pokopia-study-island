@@ -67,7 +67,7 @@ export class MissionController {
     this.ctx = core.createCombatContext(activeRes.mission, activeRes.snapshot, Date.now());
     this.app.combatCtx = this.ctx;
 
-    this.app.switchView('mission');
+    await this.app.switchView('mission');
     const firstActiveQ =
       this.ctx.mission?.questions?.[this.ctx.snapshot?.currentQuestionIndex || 0] || this.ctx.currentQuestion;
     await this.app.worlds.mission.prepareSubject(subject, firstActiveQ);
@@ -416,7 +416,7 @@ export class MissionController {
     this.pinyinIdx = 0;
     this._resetPinyinItem();
 
-    this.app.switchView('mission');
+    await this.app.switchView('mission');
     await this.app.worlds.mission.prepareSubject('pinyin');
     this.app.worlds.mission.activate();
     this.renderPinyinForge();
