@@ -8,16 +8,16 @@
 
 const { constants, content } = window.BlockAgentEngine;
 
-// V3 Pokopia Island themed figurine display mapping (never mutates frozen core blindBox IDs!)
+// V3 Pokopia Island themed figurine display mapping (aligned with real growthHub BLIND_BOX_COLLECTION IDs!)
 const V3_BOX_THEME = {
-  duck_agent:   { icon: '🦆', alias: '反差萌战术小黄鸭' },
-  capy_zen:     { icon: '🦫', alias: '顶橘子卡皮巴拉' },
-  penguin_nav:  { icon: '🐧', alias: '极地探险企鹅' },
-  pigeon_mail:  { icon: '🕊️', alias: '海岛信鸽邮差' },
-  gold_block:   { icon: '🌸', alias: '樱花许愿软陶砖' },
-  green_pipe:   { icon: '🗼', alias: '阳光海岸小灯塔' },
-  oak_chest:    { icon: '📦', alias: '星光橡木藏宝箱' },
-  jelly_shield: { icon: '✨', alias: '彩虹符文能量晶' },
+  box_duck_hero:       { icon: '🦆', alias: '反差萌战术小黄鸭' },
+  box_capy_orange:     { icon: '🦫', alias: '顶橘子卡皮巴拉' },
+  box_penguin_scout:   { icon: '🐧', alias: '企鹅领航员' },
+  box_pigeon_post:     { icon: '🕊️', alias: '信鸽小邮差' },
+  box_golden_question: { icon: '🌸', alias: '黄金问号软陶砖' },
+  box_emerald_pipe:    { icon: '🗼', alias: '抹茶翠绿大水管' },
+  box_sparkle_chest:   { icon: '📦', alias: '星光橡木宝箱' },
+  box_jelly_slime:     { icon: '✨', alias: '果冻护盾小怪' },
 };
 
 export class ModalsController {
@@ -31,6 +31,7 @@ export class ModalsController {
     this._mistakeTryCount = 0;
     this._mistakeTriedWrongIds = new Set();
     this._readingSolved = false;
+    this._lastOpenedBox = null;
     this._parentUnlocked = false;
     this._parentGateOpen = false;
     this._currentModalType = null;
@@ -52,6 +53,7 @@ export class ModalsController {
     this._mistakeTryCount = 0;
     this._mistakeTriedWrongIds = new Set();
     this._readingSolved = false;
+    this._lastOpenedBox = null;
     this._parentGateOpen = false;
     this._currentModalType = type;
     if (type === 'reading') this._renderHub('reading');
@@ -164,6 +166,7 @@ export class ModalsController {
 
   _fillArchiveTab(body, archive) {
     const badges = archive.badges || [];
+    const opened = this._lastOpenedBox;
     body.innerHTML = `
       <div class="mini-card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:12px;background:linear-gradient(135deg,#fff6d6,#ffebc2);">
         <div>
@@ -176,6 +179,25 @@ export class ModalsController {
             : `<button class="action-btn gold" id="btn-go-earn-box">🚀 去闯关赢盲盒</button>`
         }
       </div>
+
+      ${
+        opened
+          ? `<div class="mini-card" style="margin-bottom:14px;background:linear-gradient(135deg,#e9fff3,#fff7d6);border:3px solid #22b573;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+               <div style="display:flex;align-items:center;gap:14px;">
+                 <div style="font-size:48px;line-height:1;">${opened.theme.icon}</div>
+                 <div>
+                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                     <span class="mission-badge" style="background:#ffbe2e;color:#4f2500;">${opened.box.rarity || 'SSR'}</span>
+                     <span class="mission-badge" style="background:#16a35e;color:#fff;">${opened.isNew ? '🆕 解锁全新手办！' : '✨ 再次抽中收藏！'}</span>
+                   </div>
+                   <strong style="display:block;font-size:19px;margin:4px 0 2px;">🎉 恭喜拆出：${opened.theme.alias}</strong>
+                   <div style="font-size:13.5px;color:var(--ink-soft);font-weight:700;">「${opened.box.quote || '已自动陈列到温馨小屋原木架上啦！'}」</div>
+                 </div>
+               </div>
+               <button class="action-btn gold" id="btn-view-in-house">🏠 去小屋看陈列</button>
+             </div>`
+          : ''
+      }
 
       ${
         badges.length > 0
@@ -195,16 +217,17 @@ export class ModalsController {
           : ''
       }
 
-      <div class="section-label">✨ 生态岛 3D 盲盒手办图鉴</div>
+      <div class="section-label">✨ 生态岛盲盒手办图鉴</div>
       <div class="modal-grid">
         ${(archive.blindBoxes || [])
           .map((b, idx) => {
             const theme = V3_BOX_THEME[b.id] || Object.values(V3_BOX_THEME)[idx % 8] || { icon: '🎁', alias: b.name };
+            const isJustOpened = opened && opened.box.id === b.id;
             return `
-              <div class="mini-card" style="opacity:${b.collected ? 1 : 0.62};background:${b.collected ? 'linear-gradient(180deg,#fffef8,#fff3d6)' : '#f9f4eb'};">
+              <div class="mini-card" style="opacity:${b.collected ? 1 : 0.62};background:${isJustOpened ? 'linear-gradient(180deg,#e9fff3,#fff3c4)' : b.collected ? 'linear-gradient(180deg,#fffef8,#fff3d6)' : '#f9f4eb'};border-color:${isJustOpened ? '#16a35e' : '#ebdbc6'};">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
                   <span style="font-size:30px;">${b.collected ? theme.icon : '❓'}</span>
-                  <span class="mission-badge">${b.rarity}</span>
+                  <span class="mission-badge">${b.rarity}${b.count > 1 ? ` ×${b.count}` : ''}</span>
                 </div>
                 <strong style="display:block;margin:6px 0 4px;font-size:15px;">${theme.alias}</strong>
                 <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '通关拆盲盒即可解锁并陈列进温馨小屋~'}</p>
@@ -215,14 +238,23 @@ export class ModalsController {
     `;
     body.querySelector('#btn-open-gacha')?.addEventListener('click', () => {
       const res = this.app.growth.openBlindBoxCapsule();
-      if (res.ok) {
-        const theme = V3_BOX_THEME[res.box.id] || { icon: '🎁', alias: res.box.name };
+      const box = res?.item || res?.box;
+      if (res?.ok && box) {
+        const theme = V3_BOX_THEME[box.id] || { icon: '🎁', alias: box.name || '神秘手办' };
+        this._lastOpenedBox = { box, theme, isNew: Boolean(res.isNew) };
         this.app.sound.playVictory();
         this.app.refreshHud();
         this.app.worlds.house?.syncBlindBoxTrophies?.(this.app.growth.getGrowthArchive().collectedBoxCount || 0);
-        this.app.showCheerBanner(`🎉 拆出【${res.box.rarity}】${theme.icon} ${theme.alias}！`);
+        this.app.showCheerBanner(`🎉 拆出【${box.rarity || 'SSR'}】${theme.icon} ${theme.alias}！`, 2800);
+        this._renderHub('archive');
+      } else {
+        this.app.showToast('🎁 暂时没有待拆盲盒啦，通关任意 1 科就能获得！');
         this._renderHub('archive');
       }
+    });
+    body.querySelector('#btn-view-in-house')?.addEventListener('click', () => {
+      this.close();
+      this.app.switchView('house');
     });
     body.querySelector('#btn-go-earn-box')?.addEventListener('click', () => {
       const nextRec = this.app._getNextRecommendedSubject?.();
@@ -236,13 +268,13 @@ export class ModalsController {
     const days = rawDays.slice(-7);
     const maxStars = Math.max(4, ...days.map((d) => Number(d.stars || d.earnedStars || 0)));
     const vouchers = market.vouchers || [];
-    const pendingVouchers = vouchers.filter((v) => v.status === 'pending' || !v.status);
+    const pendingVouchers = vouchers.filter((v) => v.status === 'pending_parent' || v.status === 'pending' || !v.status);
 
     body.innerHTML = `
       <div class="mini-card" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <strong style="font-size:16px;">📊 近 7 天学习趋势</strong>
-          <span class="mission-badge">连续专注 ${archive.streakDays || 0} 天 · 可兑能量 ⚡${market.availablePoints} 点（1⭐ = 10⚡）</span>
+          <span class="mission-badge">连续专注 ${archive.streakDays || 0} 天 · 可兑能量 ⚡${market.availablePoints} 点（1⭐ = ${market.pointsPerStar || 2}⚡）</span>
         </div>
         <div style="display:flex;gap:10px;align-items:flex-end;height:86px;padding:6px 4px;">
           ${(days.length > 0 ? days : [{ shortLabel: '今天', stars: archive.todayStars || 0, isToday: true }])
@@ -271,18 +303,22 @@ export class ModalsController {
                <div style="display:flex;flex-direction:column;gap:8px;">
                  ${pendingVouchers
                    .map(
-                     (v) => `
+                     (v) => {
+                       const vid = v.voucherId || v.id;
+                       const vdate = v.dateStr || v.createdDate || '';
+                       return `
                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 12px;border-radius:14px;background:#fff;">
-                     <div><strong>${v.title}</strong> <small style="color:var(--ink-soft);">（⚡${v.costPoints} 点 · ${v.createdDate || ''}）</small></div>
+                     <div><strong>${v.title}</strong> <small style="color:var(--ink-soft);">（⚡${v.costPoints} 点${vdate ? ` · ${vdate}` : ''}）</small></div>
                      ${
                        this._parentUnlocked
                          ? `<div style="display:flex;gap:8px;">
-                              <button class="action-btn" data-confirm-v="${v.id}">✅ 确认兑现</button>
-                              <button class="action-btn secondary" data-cancel-v="${v.id}">↩️ 退回点数</button>
+                              <button class="action-btn" data-confirm-v="${vid}">✅ 确认兑现</button>
+                              <button class="action-btn secondary" data-cancel-v="${vid}">↩️ 退回点数</button>
                             </div>`
                          : `<span class="mission-badge" style="background:#fff4db;color:#8a4b00;">请爸爸妈妈来核销</span>`
                      }
-                   </div>`
+                   </div>`;
+                     }
                    )
                    .join('')}
                </div>
