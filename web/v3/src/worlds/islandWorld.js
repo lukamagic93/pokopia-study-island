@@ -6,6 +6,7 @@
  * - Roaming allies (Pigeon & Penguin) + daily glowing golden dandelion Easter egg + grass dust puffs
  */
 import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { SETPIECE_TO_ASSET } from '../engine/assetManager.js';
 
 const LANDMARK_DEFS = [
@@ -87,6 +88,9 @@ export class IslandWorld {
     this.pointer = new THREE.Vector2();
     this.dustPuffs = [];
     this.eggCollectedToday = false;
+    this.controls = null;
+    this._activePointers = new Set();
+    this._tapState = { active: false, x: 0, y: 0, dragged: false, multi: false, button: 0 };
   }
 
   async init(heroCharId, equippedGearIds, progressMap = {}) {
@@ -95,9 +99,53 @@ export class IslandWorld {
     await this._buildAllies();
     this._buildEasterEgg();
     this._buildWalkRipple();
+    this._initCameraControls();
     await this.setHero(heroCharId, equippedGearIds);
     this.updateProsperity(progressMap);
     this._bindInput();
+  }
+
+  _initCameraControls() {
+    this.controls = new OrbitControls(this.engine.camera, this.engine.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.enableRotate = true;
+    this.controls.enablePan = true;
+    this.controls.enableZoom = true;
+    this.controls.screenSpacePanning = false;
+    this.controls.minPolarAngle = 0.42;
+    this.controls.maxPolarAngle = 1.24;
+    this.controls.minDistance = 10.5;
+    this.controls.maxDistance = 26.5;
+    this.controls.rotateSpeed = 0.68;
+    this.controls.panSpeed = 0.85;
+    this.controls.enabled = false;
+  }
+
+  resetCamera() {
+    this.engine.camera.position.set(0.0, 12.2, 14.8);
+    if (this.controls) {
+      this.controls.target.set(0.0, 0.9, -0.4);
+      this.controls.update();
+    } else {
+      this.engine.setCameraTarget([0.0, 12.2, 14.8], [0.0, 0.9, -0.4]);
+    }
+  }
+
+  setControlsEnabled(enabled) {
+    if (!this.controls) return;
+    if (enabled) {
+      this.engine.manualCameraControl = true;
+      this.controls.enabled = true;
+      this.controls.update();
+    } else {
+      // Hand current live camera position/target back to sceneEngine for smooth Photo Drone transition!
+      this.engine.camTargetPos.copy(this.engine.camera.position);
+      this.engine.camTargetLook.copy(this.controls.target);
+      this.engine.camCurrentLook.copy(this.controls.target);
+      this.controls.enabled = false;
+      this.engine.manualCameraControl = false;
+    }
   }
 
   async _buildOceanAndTerrain() {
@@ -639,8 +687,38 @@ export class IslandWorld {
 
   _bindInput() {
     this._onPointerDown = (ev) => {
-      if (!this.active) return;
+      if (!this.active || ev.target !== this.engine.canvas) return;
+      this._activePointers.add(ev.pointerId);
+      if (this._activePointers.size > 1) {
+        this._tapState.multi = true;
+        this._tapState.dragged = true;
+        return;
+      }
+      this._tapState = {
+        active: true,
+        x: ev.clientX,
+        y: ev.clientY,
+        dragged: false,
+        multi: false,
+        button: ev.button,
+      };
+    };
+
+    this._onPointerMove = (ev) => {
+      if (!this.active || !this._tapState.active) return;
+      const dist = Math.hypot(ev.clientX - this._tapState.x, ev.clientY - this._tapState.y);
+      if (dist >= 8) this._tapState.dragged = true;
+    };
+
+    this._onPointerUp = (ev) => {
+      this._activePointers.delete(ev.pointerId);
+      if (!this.active || !this._tapState.active) return;
+      const wasDragged = this._tapState.dragged || this._tapState.multi;
+      const btn = this._tapState.button;
+      this._tapState.active = false;
+      if (wasDragged || btn === 2) return; // Dragged to orbit/pan/zoom -> do not walk or click landmark!
       if (ev.target !== this.engine.canvas) return;
+
       const rect = this.engine.canvas.getBoundingClientRect();
       this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -685,6 +763,11 @@ export class IslandWorld {
       }
     };
 
+    this._onPointerCancel = (ev) => {
+      this._activePointers.delete(ev.pointerId);
+      this._tapState.active = false;
+    };
+
     this._onKeyDown = (e) => {
       if (!this.active) return;
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
@@ -696,6 +779,9 @@ export class IslandWorld {
     this._onKeyUp = (e) => this.keys.delete(e.code);
 
     window.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerCancel);
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
   }
@@ -723,18 +809,30 @@ export class IslandWorld {
     this.active = true;
     this.group.visible = true;
     this.engine.setEnvironmentVisible(true);
-    // Classic warm ~40-deg Nintendo diorama angle framing the entire terraced island cleanly!
-    this.engine.setCameraTarget([0.0, 12.2, 14.8], [0.0, 0.9, -0.4]);
+    this.engine.manualCameraControl = true;
+    if (this.controls) this.controls.enabled = true;
+    this.resetCamera();
   }
 
   deactivate() {
     this.active = false;
     this.group.visible = false;
     this.keys.clear();
+    this._activePointers.clear();
+    this._tapState.active = false;
+    if (this.controls) this.controls.enabled = false;
+    this.engine.manualCameraControl = false;
   }
 
   update(dt, elapsed) {
     if (!this.active) return;
+
+    if (this.controls && this.controls.enabled) {
+      this.controls.update();
+      this.controls.target.x = Math.max(-4.5, Math.min(4.5, this.controls.target.x));
+      this.controls.target.y = Math.max(0.2, Math.min(2.2, this.controls.target.y));
+      this.controls.target.z = Math.max(-4.0, Math.min(4.0, this.controls.target.z));
+    }
 
     // Gentle ocean foam breath
     if (this.foamRing) {

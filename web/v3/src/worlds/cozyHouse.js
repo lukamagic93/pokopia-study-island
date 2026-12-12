@@ -7,6 +7,7 @@
  * - Wall wooden shelf automatically displays unlocked blind-box badges/trophies!
  */
 import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { FURNITURE_CATALOG } from '../engine/assetManager.js';
 
 const HOUSE_STORAGE_KEY = 'pokopia_v3_house_layout_v1';
@@ -100,6 +101,9 @@ export class CozyHouseWorld {
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
     this.factIdx = 0;
+    this.controls = null;
+    this._activePointers = new Set();
+    this._tapState = { active: false, x: 0, y: 0, dragged: false, multi: false, button: 0 };
   }
 
   _loadUnlocks() {
@@ -258,9 +262,41 @@ export class CozyHouseWorld {
 
   async init() {
     this._buildRoomShell();
+    this._initCameraControls();
     await this._rebuildFurnitureMeshes();
     await this._spawnHouseAllies();
     this._bindInput();
+  }
+
+  _initCameraControls() {
+    this.controls = new OrbitControls(this.engine.camera, this.engine.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.enableRotate = true;
+    this.controls.enablePan = true;
+    this.controls.enableZoom = true;
+    this.controls.screenSpacePanning = true;
+    // Keep camera in front/right open cutaway arc so back (-Z) and left (-X) walls NEVER block view!
+    this.controls.minAzimuthAngle = 0.05;
+    this.controls.maxAzimuthAngle = 1.50;
+    this.controls.minPolarAngle = 0.36;
+    this.controls.maxPolarAngle = 1.24;
+    this.controls.minDistance = 6.5;
+    this.controls.maxDistance = 20.0;
+    this.controls.rotateSpeed = 0.72;
+    this.controls.panSpeed = 0.85;
+    this.controls.enabled = false;
+  }
+
+  resetCamera() {
+    // Frame entire room in the upper ~68% of the screen so the bottom dock NEVER hides room furniture on tablets!
+    this.engine.camera.position.set(8.6, 9.5, 11.4);
+    if (this.controls) {
+      this.controls.target.set(0.3, -0.35, 0.75);
+      this.controls.update();
+    } else {
+      this.engine.setCameraTarget([8.6, 9.5, 11.4], [0.3, -0.35, 0.75]);
+    }
   }
 
   _buildRoomShell() {
@@ -675,7 +711,12 @@ export class CozyHouseWorld {
 
   _bindInput() {
     this._onPointerMove = (ev) => {
-      if (!this.active || ev.target !== this.engine.canvas) return;
+      if (!this.active) return;
+      if (this._tapState.active) {
+        const dist = Math.hypot(ev.clientX - this._tapState.x, ev.clientY - this._tapState.y);
+        if (dist >= 8) this._tapState.dragged = true;
+      }
+      if (ev.target !== this.engine.canvas) return;
       const rect = this.engine.canvas.getBoundingClientRect();
       this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -693,14 +734,41 @@ export class CozyHouseWorld {
 
     this._onPointerDown = async (ev) => {
       if (!this.active || ev.target !== this.engine.canvas) return;
-      // Right-click cleanly cancels placement/move/remove/selection!
-      if (ev.button === 2) {
+      this._activePointers.add(ev.pointerId);
+      if (this._activePointers.size > 1) {
+        this._tapState.multi = true;
+        this._tapState.dragged = true;
+        return;
+      }
+      this._tapState = {
+        active: true,
+        x: ev.clientX,
+        y: ev.clientY,
+        dragged: false,
+        multi: false,
+        button: ev.button,
+      };
+    };
+
+    this._onPointerUp = async (ev) => {
+      this._activePointers.delete(ev.pointerId);
+      if (!this.active || !this._tapState.active) return;
+      const wasDragged = this._tapState.dragged || this._tapState.multi;
+      const btn = this._tapState.button;
+      this._tapState.active = false;
+
+      if (wasDragged) return; // User dragged/pinched to orbit/pan/zoom — never mis-trigger tap!
+      if (ev.target !== this.engine.canvas) return;
+
+      // Right-click tap cleanly cancels placement/move/remove/selection!
+      if (btn === 2) {
         if (this.editMode !== 'browse' || this.selectedPlacedItem) {
           await this.cancelSelection();
           this.callbacks.onModeChanged?.();
         }
         return;
       }
+
       const rect = this.engine.canvas.getBoundingClientRect();
       this.pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
       this.pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
@@ -767,6 +835,11 @@ export class CozyHouseWorld {
       }
     };
 
+    this._onPointerCancel = (ev) => {
+      this._activePointers.delete(ev.pointerId);
+      this._tapState.active = false;
+    };
+
     this._onKeyDown = async (ev) => {
       if (!this.active) return;
       if (ev.key === 'Escape' && (this.editMode !== 'browse' || this.selectedPlacedItem)) {
@@ -780,6 +853,8 @@ export class CozyHouseWorld {
 
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerCancel);
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('contextmenu', this._onContextMenu);
   }
@@ -788,17 +863,29 @@ export class CozyHouseWorld {
     this.active = true;
     this.group.visible = true;
     this.engine.setEnvironmentVisible(false);
-    // Warm cozy isometric diorama room view (Pokopia Fig.2 aesthetic!)
-    this.engine.setCameraTarget([6.8, 7.6, 8.8], [0.0, 0.75, -0.3]);
+    this.engine.manualCameraControl = true;
+    if (this.controls) this.controls.enabled = true;
+    this.resetCamera();
   }
 
   deactivate() {
     this.active = false;
     this.group.visible = false;
+    this._activePointers.clear();
+    this._tapState.active = false;
+    if (this.controls) this.controls.enabled = false;
+    this.engine.manualCameraControl = false;
   }
 
   update(dt) {
     if (!this.active) return;
+
+    if (this.controls) {
+      this.controls.update();
+      this.controls.target.x = Math.max(-3.5, Math.min(3.5, this.controls.target.x));
+      this.controls.target.y = Math.max(-0.8, Math.min(2.2, this.controls.target.y));
+      this.controls.target.z = Math.max(-3.0, Math.min(3.0, this.controls.target.z));
+    }
 
     // Gentle wandering / breathing of indoor companions
     for (const a of this.allies) {

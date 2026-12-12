@@ -69,6 +69,7 @@ class PokopiaApp {
     this._wardrobePresetsOpen = false;
     this._houseResetArmed = false;
     this._houseResetTimer = null;
+    this._houseDockCollapsed = false;
     this._deferredInstallPrompt = null;
     this._setupPwaInstall();
 
@@ -688,6 +689,7 @@ class PokopiaApp {
       this.worlds.wardrobe.showHero(heroId, gearIds);
       this._renderWardrobePanel();
     } else if (nextView === 'house') {
+      this._houseDockCollapsed = false;
       this.worlds.house.activate();
       this.worlds.house.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
       this.worlds.house.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
@@ -1439,35 +1441,66 @@ class PokopiaApp {
     const selMeta = FURNITURE_CATALOG.find((f) => f.id === sel);
     const pickedMeta = picked ? FURNITURE_CATALOG.find((f) => f.id === picked.id) : null;
     const profile = this.store.getProfile();
+
+    // Auto-show compact action controls if user selected an item or entered edit mode
+    const isCollapsed = this._houseDockCollapsed && mode === 'browse' && !pickedMeta;
+    panel.classList.toggle('collapsed', isCollapsed);
+
+    if (isCollapsed) {
+      panel.innerHTML = `
+        <div class="house-mini-bar">
+          <span class="house-mini-hint">🏠 温馨小屋 · 单指拖动旋转 / 双指缩放平移</span>
+          <div class="btn-row" style="gap:6px;">
+            <button class="action-btn secondary hs-compact-btn" id="hs-reset-cam">🎯 复位视角</button>
+            <button class="action-btn gold hs-compact-btn" id="hs-toggle-dock">🔼 展开家具</button>
+            <button class="action-btn hs-compact-btn" id="hs-back">🏝️ 回生态岛</button>
+          </div>
+        </div>
+      `;
+      panel.querySelector('#hs-reset-cam')?.addEventListener('click', () => {
+        this.sound.playPop();
+        this.worlds.house.resetCamera();
+      });
+      panel.querySelector('#hs-toggle-dock')?.addEventListener('click', () => {
+        this.sound.playPop();
+        this._houseDockCollapsed = false;
+        this._renderHouseDock();
+      });
+      panel.querySelector('#hs-back')?.addEventListener('click', () => this.switchView('island'));
+      return;
+    }
+
     const modeHint =
       mode === 'move' && selMeta
-        ? `✋ 移动「${selMeta.name}」· 点空地板放下，点「取消移动」还原`
+        ? `✋ 移动「${selMeta.name}」· 点空地板放下`
         : mode === 'place' && selMeta
           ? `➕ 摆放「${selMeta.name}」· 点空地板放下，点「取消摆放」或再点图标退出`
           : mode === 'remove'
-            ? '🧹 收纳模式 · 点房间里任意家具即可收起'
+            ? '🧹 收纳模式 · 点房间家具即可收起'
             : pickedMeta
-              ? `🪑 已选中「${pickedMeta.name}」· 可移动、旋转或收起`
-              : '👋 点房间家具可调整，点下方图标可新增摆放';
+              ? `🪑 已选中「${pickedMeta.name}」`
+              : '拖动可旋转视野 · 点家具调整 · 点下方图标摆放';
 
     panel.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
-        <strong style="font-size:15px;">🏠 温馨小屋 · ${modeHint}</strong>
-        <div class="btn-row">
+      <div class="house-head-row">
+        <strong class="house-head-title">🏠 ${modeHint}</strong>
+        <div class="btn-row" style="gap:6px;">
           ${
             pickedMeta && mode === 'browse'
-              ? `<button class="action-btn" id="hs-move-picked" style="min-height:42px;padding:7px 14px;">✋ 移动</button>
-                 <button class="action-btn gold" id="hs-rot-picked" style="min-height:42px;padding:7px 14px;">🔄 旋转</button>
-                 <button class="action-btn orange-mega" id="hs-del-picked" style="min-height:42px;padding:7px 14px;font-size:15px;">🧹 收起</button>
-                 <button class="action-btn secondary" id="hs-cancel" style="min-height:42px;padding:7px 14px;">✖️ 取消选中</button>`
+              ? `<button class="action-btn hs-compact-btn" id="hs-move-picked">✋ 移动</button>
+                 <button class="action-btn gold hs-compact-btn" id="hs-rot-picked">🔄 旋转</button>
+                 <button class="action-btn orange-mega hs-compact-btn" id="hs-del-picked">🧹 收起</button>
+                 <button class="action-btn secondary hs-compact-btn" id="hs-cancel">✖️ 取消选中</button>`
               : ''
           }
-          ${mode !== 'browse' ? `<button class="action-btn orange-mega" id="hs-cancel" style="min-height:42px;padding:7px 16px;font-size:15px;">✖️ 取消${mode === 'remove' ? '收纳' : mode === 'move' ? '移动' : '摆放'}</button>` : ''}
-          ${mode === 'place' || mode === 'move' ? `<button class="action-btn gold" id="hs-rot" style="min-height:42px;">🔄 旋转 (${this.worlds.house.placeRot * 90}°)</button>` : ''}
-          ${!pickedMeta ? `<button class="chip-btn ${mode === 'remove' ? 'active' : ''}" id="hs-mode-remove" style="flex:0 0 auto;min-height:42px;">🧹 收纳</button>` : ''}
-          <button class="action-btn secondary" id="hs-undo" ${canUndo ? '' : 'disabled'} style="min-height:42px;">↩️ 撤销</button>
-          <button class="action-btn ${this._houseResetArmed ? 'danger-confirm' : 'ghost-danger'}" id="hs-reset" style="min-height:42px;">${this._houseResetArmed ? '⚠️ 再点一次确认重置' : '恢复默认'}</button>
-          <button class="action-btn" id="hs-back" style="min-height:42px;">🏝️ 回生态岛</button>
+          ${mode !== 'browse' ? `<button class="action-btn orange-mega hs-compact-btn" id="hs-cancel">✖️ 取消${mode === 'remove' ? '收纳' : mode === 'move' ? '移动' : '摆放'}</button>` : ''}
+          ${mode === 'place' || mode === 'move' ? `<button class="action-btn gold hs-compact-btn" id="hs-rot">🔄 旋转 (${this.worlds.house.placeRot * 90}°)</button>` : ''}
+          ${!pickedMeta ? `<button class="chip-btn hs-compact-btn ${mode === 'remove' ? 'active' : ''}" id="hs-mode-remove" style="flex:0 0 auto;min-width:auto;">🧹 收纳</button>` : ''}
+          <button class="action-btn secondary hs-compact-btn" id="hs-undo" ${canUndo ? '' : 'disabled'}>↩️ 撤销</button>
+          <button class="action-btn hs-compact-btn ${this._houseResetArmed ? 'danger-confirm' : 'ghost-danger'}" id="hs-reset">${this._houseResetArmed ? '⚠️ 再点一次确认重置' : '恢复默认'}</button>
+          <button class="action-btn secondary hs-compact-btn" id="hs-reset-cam" title="回到默认最佳俯视视角">🎯 复位</button>
+          ${mode === 'browse' && !pickedMeta ? `<button class="action-btn secondary hs-compact-btn" id="hs-toggle-dock" title="收起底部栏看全屏小屋">🔽 收起</button>` : ''}
+          <button class="action-btn hs-compact-btn" id="hs-back">🏝️ 回生态岛</button>
         </div>
       </div>
       <div class="furn-strip">
@@ -1477,7 +1510,7 @@ class PokopiaApp {
           const canUnlock = !unlocked && (profile.stars || 0) >= reqStars;
           return `
             <button class="furn-item ${f.id === sel && mode === 'place' ? 'selected' : ''} ${canUnlock ? 'can-unlock' : ''}" data-fid="${f.id}" data-locked="${unlocked ? '0' : '1'}" data-req="${reqStars}">
-              <div style="font-size:24px;margin-bottom:2px;">${f.icon}</div>
+              <div class="furn-icon">${f.icon}</div>
               <div>${f.name}</div>
               ${
                 unlocked
@@ -1490,6 +1523,16 @@ class PokopiaApp {
         }).join('')}
       </div>
     `;
+
+    panel.querySelector('#hs-reset-cam')?.addEventListener('click', () => {
+      this.sound.playPop();
+      this.worlds.house.resetCamera();
+    });
+    panel.querySelector('#hs-toggle-dock')?.addEventListener('click', () => {
+      this.sound.playPop();
+      this._houseDockCollapsed = true;
+      this._renderHouseDock();
+    });
 
     panel.querySelector('#hs-move-picked')?.addEventListener('click', async () => {
       await this.worlds.house.startMovingSelectedPlaced();
@@ -1580,6 +1623,10 @@ class PokopiaApp {
     document.getElementById('top-hud')?.classList.add('hidden');
     document.getElementById('bottom-dock')?.classList.add('hidden');
 
+    if (this.view === 'island') {
+      this.worlds.island?.setControlsEnabled?.(false);
+    }
+
     const camPos = await this.photoDrone.open(focus);
     if (this.view === 'island' && camPos) {
       // Automatically turn hero to face the Photo Drone camera -> 100% smiling front close-up!
@@ -1615,10 +1662,16 @@ class PokopiaApp {
   }
 
   closePhotoDrone() {
+    const wasActive = Boolean(this.photoDrone?.active);
     this.photoDrone?.close();
     document.getElementById('drone-overlay')?.classList.add('hidden');
     document.getElementById('top-hud')?.classList.remove('hidden');
     if (this.view === 'island') {
+      if (wasActive && this.worlds.island?.controls) {
+        this.engine.camera.position.copy(this.photoDrone.savedCameraPos);
+        this.worlds.island.controls.target.copy(this.photoDrone.savedCameraLook);
+        this.worlds.island.setControlsEnabled(true);
+      }
       document.getElementById('bottom-dock')?.classList.remove('hidden');
       document.getElementById('landmark-labels')?.classList.remove('hidden');
       document.getElementById('quest-hub-wrap')?.classList.remove('hidden');
