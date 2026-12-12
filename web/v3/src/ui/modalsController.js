@@ -47,6 +47,8 @@ export class ModalsController {
     this._parentGateOpen = false;
     this._currentModalType = null;
     this._currentHubTab = 'archive';
+    this._mistakeSubjectFilter = 'all';
+    this._showResolvedMistakes = false;
   }
 
   _clearMistakeTimer() {
@@ -66,6 +68,8 @@ export class ModalsController {
     this._readingSolved = false;
     this._lastOpenedBox = null;
     this._parentGateOpen = false;
+    this._mistakeSubjectFilter = 'all';
+    this._showResolvedMistakes = false;
     this._currentModalType = type;
     if (type === 'reading') this._renderHub('reading');
     else if (type === 'mistakes') this._renderHub('mistakes');
@@ -78,8 +82,8 @@ export class ModalsController {
       // Smart default tab: if unopened capsules == 0 and there are due mistakes, land directly on Mistakes!
       this.app.growth.syncFromStore(this.app.store);
       const wallet = this.app.economy.getWallet();
-      const mistakes = this._collectSortedMistakes();
-      const smartTab = (wallet.capsules || 0) > 0 ? 'archive' : mistakes.length > 0 ? 'mistakes' : 'archive';
+      const mistakeSummary = this._collectMistakesSummary();
+      const smartTab = (wallet.capsules || 0) > 0 ? 'archive' : mistakeSummary.unresolved.length > 0 ? 'mistakes' : 'archive';
       this._renderHub(smartTab);
     }
   }
@@ -105,24 +109,57 @@ export class ModalsController {
     this.backdrop?.classList.add('hidden');
   }
 
-  _collectSortedMistakes() {
-    const subjects = (this.app.getSubjectsForGrade?.() || ['chinese', 'math', 'english', 'science'])
-      .filter((s) => s !== 'pinyin');
-    const all = [];
-    for (const s of subjects) {
-      const list = this.app.store.getMistakes(s) || [];
-      list.forEach((m) => all.push({ subject: s, ...m }));
+  _collectMistakesSummary() {
+    const activeGrade = this.app.getActiveGrade?.() || 'grade2';
+    const enabledSubjects = this.app.getSubjectsForGrade?.(activeGrade) || ['chinese', 'math', 'english', 'science', 'pinyin'];
+    const nonPinyin = enabledSubjects.filter((s) => s !== 'pinyin');
+    const unresolved = [];
+    const resolved = [];
+    const countsBySubject = { all: 0, chinese: 0, math: 0, english: 0, science: 0, pinyin: 0 };
+
+    for (const s of nonPinyin) {
+      const list = this.app.store.getMistakes(s, { includeResolved: true }) || [];
+      list.forEach((m) => {
+        const entry = { kind: 'question', subject: s, ...m };
+        if (m.resolved) {
+          resolved.push(entry);
+        } else {
+          unresolved.push(entry);
+          countsBySubject[s] = (countsBySubject[s] || 0) + 1;
+        }
+      });
     }
-    // Sort by HLR urgency: highest wrongCount & oldest lastReviewedAt first!
-    all.sort((a, b) => {
+
+    if (enabledSubjects.includes('pinyin')) {
+      const pyList = this.app.economy.getPinyinMistakes(activeGrade, { includeResolved: true }) || [];
+      pyList.forEach((m) => {
+        const entry = { kind: 'pinyin', subject: 'pinyin', ...m };
+        if (m.resolved) {
+          resolved.push(entry);
+        } else {
+          unresolved.push(entry);
+          countsBySubject.pinyin += 1;
+        }
+      });
+    }
+
+    // Sort unresolved by HLR urgency: dueNow -> highest wrongCount -> oldest lastReviewedAt!
+    unresolved.sort((a, b) => {
       const dueA = a.dueNow ? 1 : 0;
       const dueB = b.dueNow ? 1 : 0;
       if (dueB !== dueA) return dueB - dueA;
       const wDiff = (b.wrongCount || 1) - (a.wrongCount || 1);
       if (wDiff !== 0) return wDiff;
-      return (a.lastReviewedAt || 0) - (b.lastReviewedAt || 0);
+      return (a.lastReviewedAt || a.updatedAt || 0) - (b.lastReviewedAt || b.updatedAt || 0);
     });
-    return all;
+    resolved.sort((a, b) => (b.lastReviewedAt || b.updatedAt || 0) - (a.lastReviewedAt || a.updatedAt || 0));
+    countsBySubject.all = unresolved.length;
+
+    return { unresolved, resolved, countsBySubject, enabledSubjects };
+  }
+
+  _collectSortedMistakes() {
+    return this._collectMistakesSummary().unresolved;
   }
 
   _renderGrowth(tab = 'archive') {
@@ -135,7 +172,7 @@ export class ModalsController {
     const archive = this.app.growth.getGrowthArchive();
     const market = this.app.growth.getMarketSnapshot();
     const wallet = this.app.economy.getWallet();
-    const mistakes = this._collectSortedMistakes();
+    const mistakeSummary = this._collectMistakesSummary();
     const postcards = this.app.photoDrone?.listPostcards() || [];
     const activeGrade = this.app.getActiveGrade?.() || 'grade2';
     const gradeLabel = activeGrade === 'grade4' ? '🚀 四年级上册' : '🎒 二年级上册';
@@ -145,13 +182,13 @@ export class ModalsController {
 
     this.card.innerHTML = `
       <div class="modal-header">
-        <h2 style="margin:0;">🏆 成长中心 <span class="grade-badge-inline ${activeGrade}">${gradeLabel}</span></h2>
+        <h2 style="margin:0;">${tab === 'mistakes' ? '📕 学习进度与错题本' : '🏆 成长中心'} <span class="grade-badge-inline ${activeGrade}">${gradeLabel}</span></h2>
         <button class="action-btn secondary" id="md-close">✕ 关闭</button>
       </div>
       <div class="hub-tab-row">
         <button class="chip-btn hub-tab ${tab === 'archive' ? 'active' : ''}" data-gtab="archive">🎁 盲盒勋章 <small class="tab-cnt">${archive.collectedBoxCount}/${archive.totalBoxCount}</small></button>
         <button class="chip-btn hub-tab ${tab === 'market' ? 'active' : ''}" data-gtab="market">👨‍👩‍👧 家长超市 <small class="tab-cnt">⚡${wallet.parentPoints}</small></button>
-        <button class="chip-btn hub-tab ${tab === 'mistakes' ? 'active' : ''}" data-gtab="mistakes">🎯 错题靶场 <small class="tab-cnt">${mistakes.length}</small></button>
+        <button class="chip-btn hub-tab ${tab === 'mistakes' ? 'active' : ''}" data-gtab="mistakes">📕 错题本 <small class="tab-cnt ${mistakeSummary.unresolved.length > 0 ? 'tab-cnt-alert' : ''}">${mistakeSummary.unresolved.length}</small></button>
         <button class="chip-btn hub-tab ${tab === 'reading' ? 'active' : ''}" data-gtab="reading">📖 阅读木屋</button>
         <button class="chip-btn hub-tab ${tab === 'postcards' ? 'active' : ''}" data-gtab="postcards">📸 明信片 <small class="tab-cnt">${postcards.length}</small></button>
       </div>
@@ -171,7 +208,7 @@ export class ModalsController {
     const body = this.card.querySelector('#growth-tab-body');
     if (tab === 'archive') this._fillArchiveTab(body, archive);
     else if (tab === 'market') this._fillParentMarketTab(body, archive, market);
-    else if (tab === 'mistakes') this._fillMistakesTab(body, mistakes);
+    else if (tab === 'mistakes') this._fillMistakesTab(body, mistakeSummary);
     else if (tab === 'reading') this._fillReadingTab(body);
     else this._fillPostcardsTab(body, postcards);
   }
@@ -516,7 +553,9 @@ export class ModalsController {
     });
   }
 
-  _fillMistakesTab(body, mistakes) {
+  _fillMistakesTab(body, mistakeSummary) {
+    const { unresolved, resolved, countsBySubject, enabledSubjects } = mistakeSummary;
+
     // Active in-place single-question mistake drill!
     if (this._activeMistake) {
       const m = this._activeMistake;
@@ -529,8 +568,8 @@ export class ModalsController {
       body.innerHTML = `
         <div class="mini-card" style="background:linear-gradient(180deg,#fffef8,#fff5df);padding:20px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-            <span class="mission-badge">🎯 错题攻克 · ${sm?.displayName || m.subject}（独立一次答对即可消灭）</span>
-            <button class="action-btn secondary" id="mk-back">← 返回错题列表</button>
+            <span class="mission-badge">📕 错题攻克 · ${sm?.displayName || m.subject}（独立一次答对即可消灭，奖励 🧱+1）</span>
+            <button class="action-btn secondary" id="mk-back">← 返回错题本</button>
           </div>
           <div class="mission-prompt" style="margin:10px 0 16px;">${q.prompt}</div>
           <div class="mission-options">
@@ -568,6 +607,7 @@ export class ModalsController {
             timestamp: Date.now(),
           };
           this.app.store.recordAttempt(m.subject, attempt, q);
+          this.app.economy.recordStudyAttempt({ isCorrect, isFirstTry: this._mistakeTryCount === 1 });
           this.app.growth.syncFromStore(this.app.store);
           this.app.refreshHud();
           const fb = body.querySelector('#mk-fb');
@@ -582,8 +622,8 @@ export class ModalsController {
               this.app.sound.playVictory();
               if (fb) {
                 fb.textContent = bonus.claimed
-                  ? '🎉 独立一次攻克！消灭错题奖励 🧱+1 积木币，已从靶场移除！'
-                  : '🎉 独立一次攻克！这道错题已从靶场消灭！';
+                  ? '🎉 独立一次攻克！消灭错题奖励 🧱+1 积木币，已移入「已消灭记录」！'
+                  : '🎉 独立一次攻克！这道错题已消灭！';
               }
               this._clearMistakeTimer();
               this._mistakeAutoReturnTimer = setTimeout(() => {
@@ -598,7 +638,7 @@ export class ModalsController {
               if (act) {
                 act.innerHTML = `
                   <button class="action-btn gold" id="mk-retry">🔄 马上独立再试一次</button>
-                  <button class="action-btn secondary" id="mk-back-2">← 返回错题列表</button>
+                  <button class="action-btn secondary" id="mk-back-2">← 返回错题本</button>
                 `;
                 act.querySelector('#mk-retry')?.addEventListener('click', () => {
                   this._mistakeTryCount = 0;
@@ -622,36 +662,209 @@ export class ModalsController {
       return;
     }
 
-    body.innerHTML =
-      mistakes.length === 0
-        ? `<div class="mini-card" style="text-align:center;padding:30px;">
-             <div style="font-size:44px;">🌟</div>
-             <h3>太棒了！当前没有待复习的错题！</h3>
-             <p style="color:var(--ink-soft);">闯关时答错的题会自动收进这里，按记忆节奏提醒复习，独立答对一次就消灭它！</p>
-           </div>`
-        : `<div class="modal-grid">
-             ${mistakes
-               .map((m, idx) => {
-                 const q = content.getQuestionById(m.subject, m.questionId);
-                 const sm = constants.SUBJECT_META[m.subject];
-                 return `
-                   <div class="mini-card">
-                     <span class="mission-badge">${sm?.displayName || m.subject} · 错 ${m.wrongCount || 1} 次</span>
-                     <p style="font-weight:800;margin:8px 0 12px;font-size:15px;">${q ? q.prompt : m.questionId}</p>
-                     <button class="action-btn gold" data-drill-idx="${idx}">🎯 攻克这道题</button>
-                   </div>`;
-               })
-               .join('')}
-           </div>`;
+    // Auto-reset filter back to 'all' if current filtered subject is now empty while other mistakes exist
+    if (this._mistakeSubjectFilter !== 'all' && (countsBySubject[this._mistakeSubjectFilter] || 0) === 0) {
+      this._mistakeSubjectFilter = 'all';
+    }
 
+    const studyStats = this.app.economy.getTodayStudyStats();
+    const cards = this.app.store.getHomeCards();
+    const cardMap = new Map(cards.map((c) => [c.subject, c]));
+    const py = this.app.getActivePinyinSummary?.() || this.app.store.getPinyinSummary();
+    const pyDone = (py.completedDrillIds || []).length;
+    const pyTotal = py.totalDrills || 8;
+
+    const SUBJ_META_UI = {
+      chinese: { icon: '🌳', name: '语文' },
+      math:    { icon: '🧱', name: '数学' },
+      english: { icon: '🗼', name: '英语' },
+      science: { icon: '🔬', name: '科学' },
+      pinyin:  { icon: '🔥', name: '拼音' },
+    };
+
+    let doneStations = 0;
+    const subjStripHtml = enabledSubjects.map((s) => {
+      const ui = SUBJ_META_UI[s] || { icon: '📘', name: s };
+      const cur = s === 'pinyin' ? pyDone : (cardMap.get(s)?.progressCurrent || 0);
+      const tot = s === 'pinyin' ? pyTotal : (cardMap.get(s)?.progressTotal || 5);
+      const done = cur >= tot;
+      if (done) doneStations += 1;
+      const errCnt = countsBySubject[s] || 0;
+      const progTxt = done ? '✅ 已通关' : `${cur}/${tot}${s === 'pinyin' ? '组' : '题'}`;
+      return `
+        <button class="mk-subj-pill ${done ? 'is-done' : cur > 0 ? 'is-active' : ''}" data-jump-subj="${s}" title="点击直接前往${ui.name}">
+          <span>${ui.icon} ${ui.name}</span>
+          <strong>${progTxt}</strong>
+          ${errCnt > 0 ? `<small class="mk-subj-err">错${errCnt}</small>` : ''}
+        </button>`;
+    }).join('');
+
+    const filteredUnresolved = this._mistakeSubjectFilter === 'all'
+      ? unresolved
+      : unresolved.filter((m) => m.subject === this._mistakeSubjectFilter);
+
+    const filterChipsHtml = unresolved.length > 0
+      ? `<div class="mk-filter-row">
+           <button class="chip-btn mk-filter-chip ${this._mistakeSubjectFilter === 'all' ? 'active' : ''}" data-mk-filter="all">全部 (${unresolved.length})</button>
+           ${enabledSubjects
+             .filter((s) => (countsBySubject[s] || 0) > 0)
+             .map((s) => {
+               const ui = SUBJ_META_UI[s] || { icon: '📘', name: s };
+               return `<button class="chip-btn mk-filter-chip ${this._mistakeSubjectFilter === s ? 'active' : ''}" data-mk-filter="${s}">${ui.icon} ${ui.name} (${countsBySubject[s]})</button>`;
+             })
+             .join('')}
+         </div>`
+      : '';
+
+    const nextRec = this.app._getNextRecommendedSubject?.();
+
+    const unresolvedHtml = filteredUnresolved.length === 0
+      ? `<div class="mini-card" style="text-align:center;padding:24px;">
+           <div style="font-size:40px;margin-bottom:4px;">🌟</div>
+           <h3 style="margin:6px 0;">太棒了！当前没有待攻克的错题！</h3>
+           <p style="color:var(--ink-soft);margin:0 0 14px;font-size:14px;">以后闯关或拼拼音时只要答错，都会自动记进这里，独立答对一次就消灭还能赚 🧱+1 积木币！</p>
+           ${nextRec ? `<button class="action-btn orange-mega" id="mk-go-next">🚀 继续学下一站：${nextRec.shortLabel}</button>` : ''}
+         </div>`
+      : `<div class="modal-grid">
+           ${filteredUnresolved
+             .map((m, idx) => {
+               if (m.kind === 'pinyin') {
+                 return `
+                   <div class="mini-card mk-card mk-card-pinyin">
+                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                       <span class="mission-badge" style="background:#ffe7d6;color:#b84300;">🔥 拼音 · 错 ${m.wrongCount || 1} 次</span>
+                       <small style="color:var(--ink-soft);font-weight:800;">${m.drillTitle || '拼音特训'}</small>
+                     </div>
+                     <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">
+                       <div class="mk-hanzi-box">${m.hanzi}</div>
+                       <div style="flex:1;min-width:0;">
+                         <div style="font-weight:900;font-size:15px;">词语：「${m.wordContext}」</div>
+                         <div style="font-size:12.5px;color:var(--ink-soft);margin-top:3px;">💡 ${m.lastClue || '注意声母、韵母和声调搭配'}</div>
+                       </div>
+                     </div>
+                     <button class="action-btn gold" data-py-drill="${m.drillId}" data-py-item="${m.id}" style="width:100%;">🔥 立即拼读攻克 (+1🧱)</button>
+                   </div>`;
+               }
+               const q = content.getQuestionById(m.subject, m.questionId);
+               const ui = SUBJ_META_UI[m.subject] || { icon: '📘', name: m.subject };
+               return `
+                 <div class="mini-card mk-card">
+                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                     <span class="mission-badge" style="background:#ffe5e2;color:#b42318;">${ui.icon} ${ui.name} · 错 ${m.wrongCount || 1} 次</span>
+                     ${q?.knowledgePointName ? `<small style="color:var(--ink-soft);font-weight:800;">${q.knowledgePointName}</small>` : ''}
+                   </div>
+                   <p style="font-weight:800;margin:6px 0 8px;font-size:15px;line-height:1.45;">${q ? q.prompt : m.questionId}</p>
+                   ${q?.hint ? `<div class="mk-hint-preview">💡 易错提示：${q.hint}</div>` : ''}
+                   <button class="action-btn gold" data-drill-idx="${idx}" style="width:100%;margin-top:10px;">🎯 立即重做攻克 (+1🧱)</button>
+                 </div>`;
+             })
+             .join('')}
+         </div>`;
+
+    const resolvedSectionHtml = resolved.length > 0
+      ? `<div style="margin-top:16px;">
+           <button class="action-btn secondary" id="mk-toggle-resolved" style="width:100%;justify-content:space-between;">
+             <span>✅ 已消灭的错题记录（共攻克 ${resolved.length} 道，棒极了！）</span>
+             <span>${this._showResolvedMistakes ? '▴ 收起' : '▾ 展开查看'}</span>
+           </button>
+           ${
+             this._showResolvedMistakes
+               ? `<div class="modal-grid" style="margin-top:10px;">
+                    ${resolved
+                      .map((m) => {
+                        if (m.kind === 'pinyin') {
+                          return `
+                            <div class="mini-card mk-resolved-card">
+                              <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">✅ 已消灭 · 🔥 拼音</span>
+                              <div style="font-weight:900;font-size:16px;margin-top:6px;">「${m.hanzi}」· ${m.wordContext}</div>
+                              <small style="color:var(--ink-soft);">曾错 ${m.wrongCount || 1} 次，已独立拼对攻克！</small>
+                            </div>`;
+                        }
+                        const q = content.getQuestionById(m.subject, m.questionId);
+                        const ui = SUBJ_META_UI[m.subject] || { icon: '📘', name: m.subject };
+                        return `
+                          <div class="mini-card mk-resolved-card">
+                            <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">✅ 已消灭 · ${ui.icon} ${ui.name}</span>
+                            <p style="font-weight:800;margin:6px 0 4px;font-size:14px;">${q ? q.prompt : m.questionId}</p>
+                            <small style="color:var(--ink-soft);">曾错 ${m.wrongCount || 1} 次，已独立一次答对！</small>
+                          </div>`;
+                      })
+                      .join('')}
+                  </div>`
+               : ''
+           }
+         </div>`
+      : '';
+
+    body.innerHTML = `
+      <div class="mk-stats-grid">
+        <div class="mk-stat-box mk-stat-study">
+          <small>📊 今日学习进度</small>
+          <strong>已通关 ${doneStations}/${enabledSubjects.length} 科</strong>
+          <span>今日共答 ${studyStats.dailyAnswered} 题（首答对 ${studyStats.dailyFirstTryCorrect} 题）</span>
+        </div>
+        <div class="mk-stat-box mk-stat-err">
+          <small>📕 待攻克错题</small>
+          <strong>${unresolved.length} 道</strong>
+          <span>独立一次答对即可消灭并赚 🧱+1</span>
+        </div>
+        <div class="mk-stat-box mk-stat-ok">
+          <small>✅ 累计已消灭</small>
+          <strong>${resolved.length} 道</strong>
+          <span>错过的题都变成了真正掌握的知识！</span>
+        </div>
+      </div>
+
+      <div class="mini-card" style="margin-bottom:14px;padding:10px 12px;background:#fffbf0;">
+        <div style="font-size:12.5px;font-weight:900;color:var(--ink-soft);margin-bottom:8px;">🧭 目前学到哪了（点任意学科直接继续闯关）</div>
+        <div class="mk-subj-strip">${subjStripHtml}</div>
+      </div>
+
+      ${filterChipsHtml}
+      ${unresolvedHtml}
+      ${resolvedSectionHtml}
+    `;
+
+    body.querySelectorAll('[data-jump-subj]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const s = b.dataset.jumpSubj;
+        this.close();
+        this.app.openSubject(s);
+      });
+    });
+    body.querySelector('#mk-go-next')?.addEventListener('click', () => {
+      if (!nextRec) return;
+      this.close();
+      this.app.openSubject(nextRec.id);
+    });
+    body.querySelectorAll('[data-mk-filter]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this._mistakeSubjectFilter = b.dataset.mkFilter || 'all';
+        this.app.sound.playPop();
+        this._renderHub('mistakes');
+      });
+    });
     body.querySelectorAll('[data-drill-idx]').forEach((b) => {
       b.addEventListener('click', () => {
         this._clearMistakeTimer();
-        this._activeMistake = mistakes[Number(b.dataset.drillIdx)] || null;
+        this._activeMistake = filteredUnresolved[Number(b.dataset.drillIdx)] || null;
         this._mistakeTryCount = 0;
         this._mistakeTriedWrongIds = new Set();
         this._renderHub('mistakes');
       });
+    });
+    body.querySelectorAll('[data-py-drill]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const drillId = b.dataset.pyDrill;
+        const itemId = b.dataset.pyItem;
+        this.close();
+        await this.app.missionCtrl.openPinyinHub(drillId, itemId);
+      });
+    });
+    body.querySelector('#mk-toggle-resolved')?.addEventListener('click', () => {
+      this._showResolvedMistakes = !this._showResolvedMistakes;
+      this.app.sound.playPop();
+      this._renderHub('mistakes');
     });
   }
 

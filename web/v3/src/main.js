@@ -414,6 +414,21 @@ class PokopiaApp {
     });
   }
 
+  getMistakeCountsBySubject() {
+    const activeGrade = this.getActiveGrade();
+    const enabled = this.getSubjectsForGrade(activeGrade);
+    const counts = { chinese: 0, math: 0, english: 0, science: 0, pinyin: 0, total: 0 };
+    for (const s of enabled) {
+      if (s === 'pinyin') {
+        counts.pinyin = this.economy.getPinyinMistakes(activeGrade).length;
+      } else {
+        counts[s] = (this.store.getMistakes(s) || []).length;
+      }
+      counts.total += counts[s];
+    }
+    return counts;
+  }
+
   refreshHud() {
     const profile = this.store.getProfile();
     const activeId = this.getActiveHeroId();
@@ -458,20 +473,85 @@ class PokopiaApp {
     });
 
     const cards = this.store.getHomeCards();
+    const cardMap = new Map(cards.map((c) => [c.subject, c]));
+    const mistakeCounts = this.getMistakeCountsBySubject();
+    const studyStats = this.economy.getTodayStudyStats();
+
     let doneStations = 0;
+    const py = this.getActivePinyinSummary();
+    const pyDone = (py.completedDrillIds || []).length;
+    const pyTotal = py.totalDrills || 8;
+
     for (const c of cards) {
       if (!enabledSubjects.includes(c.subject)) continue;
-      const el = document.getElementById(`prog-${c.subject}`);
-      if (el) el.textContent = `${c.progressCurrent}/${c.progressTotal}`;
       if ((c.progressCurrent || 0) >= (c.progressTotal || 1)) doneStations += 1;
     }
-    if (enabledSubjects.includes('pinyin')) {
-      const py = this.getActivePinyinSummary();
-      const pyDone = (py.completedDrillIds || []).length;
-      const pyTotal = py.totalDrills || 8;
-      const pyEl = document.getElementById('prog-pinyin');
-      if (pyEl) pyEl.textContent = `${pyDone}/${pyTotal}`;
-      if (pyDone >= pyTotal) doneStations += 1;
+    if (enabledSubjects.includes('pinyin') && pyDone >= pyTotal) doneStations += 1;
+
+    // Render rich "目前学到哪了" progress cards inside the expandable Quest Popover!
+    const popEl = document.getElementById('subject-popover');
+    if (popEl) {
+      const SUBJ_UI = {
+        chinese: { icon: '🌳', name: '语文', cls: 'subj-chinese' },
+        math:    { icon: '🧱', name: '数学', cls: 'subj-math' },
+        english: { icon: '🗼', name: '英语', cls: 'subj-english' },
+        science: { icon: '🔬', name: '科学', cls: 'subj-science' },
+        pinyin:  { icon: '🔥', name: '拼音', cls: 'subj-pinyin' },
+      };
+      const rowsHtml = enabledSubjects.map((subj) => {
+        const ui = SUBJ_UI[subj] || { icon: '📘', name: subj, cls: '' };
+        let cur = 0;
+        let tot = 5;
+        let lessonTitle = '';
+        if (subj === 'pinyin') {
+          cur = pyDone;
+          tot = pyTotal;
+          lessonTitle = py.drills?.find((d) => !d.completed)?.title || '全部拼音组已通关';
+        } else {
+          const c = cardMap.get(subj);
+          cur = c?.progressCurrent || 0;
+          tot = c?.progressTotal || 5;
+          lessonTitle = c?.todayTitle || '今日闯关';
+        }
+        const pct = Math.min(100, Math.round((cur / Math.max(1, tot)) * 100));
+        const done = cur >= tot;
+        const mCnt = mistakeCounts[subj] || 0;
+        const statusTxt = done
+          ? '✅ 已通关'
+          : cur > 0
+            ? `做到第 ${cur}/${tot} ${subj === 'pinyin' ? '组' : '题'}`
+            : `未开始 (0/${tot})`;
+        return `
+          <button class="subj-prog-card ${ui.cls} ${done ? 'is-done' : ''}" data-subj="${subj}">
+            <div class="subj-prog-top">
+              <strong>${ui.icon} ${ui.name}</strong>
+              <span class="subj-prog-status">${statusTxt}</span>
+            </div>
+            <div class="subj-prog-lesson">${lessonTitle}</div>
+            <div class="subj-prog-bar"><div class="subj-prog-fill" style="width:${pct}%;"></div></div>
+            ${mCnt > 0 ? `<span class="subj-prog-err">📕 错题 ${mCnt}</span>` : ''}
+          </button>`;
+      }).join('');
+
+      popEl.innerHTML = `
+        <div class="pop-summary-bar">
+          <span>📊 今日学习进度：已完成 <strong>${doneStations}/${enabledSubjects.length}</strong> 科 · 今日共答 <strong>${studyStats.dailyAnswered}</strong> 题 · 待攻克错题 <strong>${mistakeCounts.total}</strong> 道</span>
+          <button class="action-btn secondary" id="pop-open-mistakes" style="min-height:32px;padding:4px 10px;font-size:12.5px;">📕 打开错题本</button>
+        </div>
+        <div class="pop-subj-grid">${rowsHtml}</div>
+      `;
+      popEl.querySelectorAll('[data-subj]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this._setQuestPopoverOpen(false);
+          this.sound.playPop();
+          this.openSubject(btn.dataset.subj);
+        });
+      });
+      popEl.querySelector('#pop-open-mistakes')?.addEventListener('click', () => {
+        this._setQuestPopoverOpen(false);
+        this.sound.playPop();
+        this.openModal('mistakes');
+      });
     }
 
     const totalStations = enabledSubjects.length || 5;
@@ -479,16 +559,19 @@ class PokopiaApp {
     const nextRec = this._getNextRecommendedSubject();
     const qText = document.getElementById('quest-hub-text');
     if (qText) {
+      const errSuffix = mistakeCounts.total > 0 ? ` · 错${mistakeCounts.total}` : '';
       qText.textContent = nextRec
-        ? `🎯 今日冒险 ${doneStations}/${totalStations} · 下一站：${nextRec.shortLabel}`
-        : `🏆 今日${totalStations === 4 ? '四' : '五'}科全通关！快去拆盲盒吧`;
+        ? `🎯 今日进度 ${doneStations}/${totalStations} · 下一站：${nextRec.shortLabel}${errSuffix}`
+        : `🏆 今日${totalStations === 4 ? '四' : '五'}科全通关！${errSuffix}`;
     }
 
-    // Update Growth Center badge count (unopened blind-box capsules + pending mistakes!)
-    const mistakeCount = enabledSubjects
-      .filter((s) => s !== 'pinyin')
-      .reduce((sum, s) => sum + ((this.store.getMistakes(s) || []).length), 0);
-    const badgeTotal = (wallet.capsules || 0) + mistakeCount;
+    // Separate Dock Badges cleanly: Mistakes on 📕 错题本, Capsules on 🏆 成长中心!
+    const mkBadgeEl = document.getElementById('dock-mistake-badge');
+    if (mkBadgeEl) {
+      mkBadgeEl.textContent = String(mistakeCounts.total);
+      mkBadgeEl.classList.toggle('hidden', mistakeCounts.total <= 0);
+    }
+    const badgeTotal = wallet.capsules || 0;
     const badgeEl = document.getElementById('dock-growth-badge');
     if (badgeEl) {
       badgeEl.textContent = String(badgeTotal);
@@ -758,11 +841,18 @@ class PokopiaApp {
     const rec = this._getNextRecommendedSubject();
     const cards = this.store.getHomeCards();
     const py = this.getActivePinyinSummary();
-    const progTxt = {
-      pinyin: `${(py.completedDrillIds || []).length}/${py.totalDrills || 8}`,
+    const mistakeCounts = this.getMistakeCountsBySubject();
+    const progInfo = {
+      pinyin: {
+        cur: (py.completedDrillIds || []).length,
+        tot: py.totalDrills || 8,
+      },
     };
     cards.forEach((c) => {
-      progTxt[c.subject] = `${c.progressCurrent}/${c.progressTotal}`;
+      progInfo[c.subject] = {
+        cur: c.progressCurrent || 0,
+        tot: c.progressTotal || 5,
+      };
     });
 
     const hudBottom = document.getElementById('top-hud')?.getBoundingClientRect().bottom || 80;
@@ -772,10 +862,26 @@ class PokopiaApp {
     for (const lm of projected) {
       const el = container.querySelector(`[data-lm="${lm.id}"]`);
       if (!el) continue;
-      const isRec = rec && rec.id === lm.id;
+      const info = progInfo[lm.id] || { cur: 0, tot: 5 };
+      const pct = Math.min(100, Math.round((info.cur / Math.max(1, info.tot)) * 100));
+      const isDone = info.cur >= info.tot;
+      const isInProg = info.cur > 0 && !isDone;
+      const isRec = !isDone && rec && rec.id === lm.id;
+      const mCnt = mistakeCounts[lm.id] || 0;
+
       el.classList.toggle('recommended', Boolean(isRec));
-      const pBadge = progTxt[lm.id] ? `<small class="lm-prog">${progTxt[lm.id]}</small>` : '';
-      const desiredHtml = `<span class="lm-dot"></span><span>${lm.subjectLabel} · ${lm.title}</span>${pBadge}${isRec ? '<span class="lm-rec-pill">⭐推荐</span>' : ''}`;
+      el.classList.toggle('completed', isDone);
+      el.classList.toggle('in-progress', isInProg);
+
+      const progBadge = isDone
+        ? `<small class="lm-prog done">✅ 已通关</small>`
+        : isInProg
+          ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}</small>`
+          : `<small class="lm-prog">${info.cur}/${info.tot}</small>`;
+      const errBadge = mCnt > 0 ? `<span class="lm-err-pill">错${mCnt}</span>` : '';
+      const recBadge = isRec ? '<span class="lm-rec-pill">⭐推荐</span>' : '';
+      const barHtml = `<span class="lm-bar-track"><span class="lm-bar-fill" style="width:${pct}%;"></span></span>`;
+      const desiredHtml = `<span class="lm-row"><span class="lm-dot"></span><span>${lm.subjectLabel} · ${lm.title}</span>${progBadge}${errBadge}${recBadge}</span>${barHtml}`;
       if (el.innerHTML !== desiredHtml) el.innerHTML = desiredHtml;
       const halfW = (el.offsetWidth || 190) * 0.5;
       const halfH = (el.offsetHeight || 38) * 0.5;

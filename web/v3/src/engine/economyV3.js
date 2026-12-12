@@ -158,6 +158,10 @@ export class EconomyV3 {
             unlockedThemes: Array.isArray(parsed.unlockedThemes) ? parsed.unlockedThemes : ['default'],
             activeTheme: parsed.activeTheme || 'default',
             vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+            dailyAnswered: Number(parsed.dailyAnswered) || 0,
+            dailyFirstTryCorrect: Number(parsed.dailyFirstTryCorrect) || 0,
+            dailyWrongCount: Number(parsed.dailyWrongCount) || 0,
+            pinyinMistakes: parsed.pinyinMistakes && typeof parsed.pinyinMistakes === 'object' ? parsed.pinyinMistakes : {},
           };
         }
       }
@@ -181,6 +185,10 @@ export class EconomyV3 {
       unlockedThemes: ['default'],
       activeTheme: 'default',
       vouchers: Array.isArray(mkt.vouchers) ? mkt.vouchers.map((v) => ({ ...v })) : [],
+      dailyAnswered: 0,
+      dailyFirstTryCorrect: 0,
+      dailyWrongCount: 0,
+      pinyinMistakes: {},
     };
     this._save(init);
     return init;
@@ -199,8 +207,69 @@ export class EconomyV3 {
       this.state.dailyStampCount = 0;
       this.state.dailyCapsulesGranted = 0;
       this.state.dailyPinyinStamps = 0;
+      this.state.dailyAnswered = 0;
+      this.state.dailyFirstTryCorrect = 0;
+      this.state.dailyWrongCount = 0;
       this._save();
     }
+  }
+
+  recordStudyAttempt({ isCorrect, isFirstTry }) {
+    this._rollDayIfNeeded();
+    if (isCorrect) {
+      this.state.dailyAnswered += 1;
+      if (isFirstTry) this.state.dailyFirstTryCorrect += 1;
+    } else {
+      this.state.dailyWrongCount += 1;
+    }
+    this._save();
+  }
+
+  getTodayStudyStats() {
+    this._rollDayIfNeeded();
+    return {
+      dailyAnswered: this.state.dailyAnswered || 0,
+      dailyFirstTryCorrect: this.state.dailyFirstTryCorrect || 0,
+      dailyWrongCount: this.state.dailyWrongCount || 0,
+    };
+  }
+
+  recordPinyinMistake({ item, drillId, drillTitle, grade = 'grade2', clue = '' }) {
+    if (!item?.id) return;
+    const map = this.state.pinyinMistakes || {};
+    const prev = map[item.id];
+    map[item.id] = {
+      id: item.id,
+      hanzi: item.hanzi,
+      wordContext: item.wordContext || item.hanzi,
+      drillId,
+      drillTitle: drillTitle || '拼音特训',
+      grade,
+      wrongCount: (prev?.wrongCount || 0) + 1,
+      lastClue: clue || item.meaningHint || '注意声母、韵母和声调搭配',
+      resolved: false,
+      updatedAt: Date.now(),
+    };
+    this.state.pinyinMistakes = map;
+    this._save();
+  }
+
+  resolvePinyinMistake(itemId) {
+    const map = this.state.pinyinMistakes || {};
+    if (map[itemId] && !map[itemId].resolved) {
+      map[itemId].resolved = true;
+      map[itemId].updatedAt = Date.now();
+      this._save();
+      return true;
+    }
+    return false;
+  }
+
+  getPinyinMistakes(grade = 'grade2', { includeResolved = false } = {}) {
+    const map = this.state.pinyinMistakes || {};
+    return Object.values(map)
+      .filter((m) => m && m.grade === grade && (includeResolved || !m.resolved))
+      .sort((a, b) => (b.wrongCount || 1) - (a.wrongCount || 1) || (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
   getWallet() {

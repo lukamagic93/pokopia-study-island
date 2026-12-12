@@ -28,10 +28,14 @@ export class MissionController {
     this.subject = null;
     this._triedWrongIds = new Set();
     this._trackedQid = null;
+    this._qResults = {}; // questionIndex -> 'first' | 'hint'
+    this._sessionWrongCount = 0;
     this._settledCacheKey = null;
     this._settledReport = null;
     this.pinyinDrill = null;
     this.pinyinIdx = 0;
+    this._pinyinResults = {}; // itemIndex -> 'first' | 'hint'
+    this._pinyinHadWrongOnWord = false;
     this.pinyinPick = { initial: null, finalStr: null, tone: null };
     this.pinyinLock = { initial: false, final: false };
     this.pinyinFeedback = null;
@@ -46,6 +50,8 @@ export class MissionController {
     this.subject = subject;
     this._triedWrongIds = new Set();
     this._trackedQid = null;
+    this._qResults = {};
+    this._sessionWrongCount = 0;
     this._settledCacheKey = null;
     this._settledReport = null;
     if (subject === 'pinyin') {
@@ -238,22 +244,45 @@ export class MissionController {
       }, 360);
     }
 
-    // 4. Active Question (Big Kid-Friendly Tactile Cards!)
+    // 4. Active Question (Big Kid-Friendly Tactile Cards + Visual Question Step Progress Bar!)
     const toolsHtml = this._buildSubjectToolbarHtml(q);
     const fb = this.ctx.feedback;
     const isHit = phase === 'HIT_SUCCESS';
     const isAllyDemo = phase === 'WRONG_2_ALLY_DEMO';
     const demoAllyLabel = q?.twinDemo?.allyCharacter === 'pigeon' ? '🕊️ 信鸽队友来示范：' : '🐧 企鹅队友来示范：';
     const demoAnswer = q?.twinDemo?.answerSummary || q?.twinDemo?.answer || '';
+    const answeredSet = new Set(snap.answeredQuestionIds || []);
+    const firstTryCount = Object.values(this._qResults).filter((r) => r === 'first').length;
+    const stepDotsHtml = (this.ctx.mission.questions || [])
+      .map((mq, idx) => {
+        const res = this._qResults[idx];
+        const isCurrent = idx === snap.currentQuestionIndex;
+        const alreadyDone = res || answeredSet.has(mq.id);
+        const cls = isCurrent
+          ? (isHit ? (res === 'hint' ? 'hint' : 'done') : 'current')
+          : res === 'hint'
+            ? 'hint'
+            : alreadyDone
+              ? 'done'
+              : '';
+        const txt = cls === 'done' ? '✓' : cls === 'hint' ? '!' : String(idx + 1);
+        return `<span class="step-dot ${cls}" title="第 ${idx + 1} 题">${txt}</span>`;
+      })
+      .join('');
 
     this.panel.innerHTML = `
       <div class="mission-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="mission-badge">${gradeTag}·${meta.displayName} · 第 ${qNum}/${total} 题</span>
           <span class="mission-badge" style="background:#ffe7d6;color:#b84300;">🔥 连击 ${this.ctx.streak || 0}</span>
+          ${this._sessionWrongCount > 0 ? `<span class="mission-badge" style="background:#ffe5e2;color:#b42318;">📕 本关错 ${this._sessionWrongCount}</span>` : ''}
           ${toolsHtml}
         </div>
         <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+      </div>
+      <div class="step-progress-row">
+        <div class="step-dots">${stepDotsHtml}</div>
+        <span class="step-summary">课题：${this.ctx.mission.title || meta.displayName}${firstTryCount > 0 ? ` · 首答对 ${firstTryCount}` : ''}</span>
       </div>
       <div class="mission-prompt">${q ? q.prompt : ''}</div>
       ${
@@ -310,6 +339,9 @@ export class MissionController {
         this.app.store.saveAndExit(this.subject, nextCtx.snapshot);
 
         if (nextCtx.phase === 'HIT_SUCCESS') {
+          const isFirst = this._triedWrongIds.size === 0;
+          this._qResults[snap.currentQuestionIndex] = isFirst ? 'first' : 'hint';
+          this.app.economy.recordStudyAttempt({ isCorrect: true, isFirstTry: isFirst });
           const streak = nextCtx.streak || 1;
           this.app.worlds.mission.playHitCelebration(streak);
           const msg = streak >= 3 ? `🌈 ${streak} 连击！${HIT_CHEERS[this.subject]}` : HIT_CHEERS[this.subject];
@@ -319,11 +351,17 @@ export class MissionController {
           this.app.sound.playPop();
           this.app.showToast('⏱️ 先看清题目，1 秒后就能作答哦（不算错）', 1800);
         } else if (nextCtx.phase === 'WRONG_2_ALLY_DEMO') {
+          if (this._triedWrongIds.size === 0) this._sessionWrongCount += 1;
           this._triedWrongIds.add(optId);
+          this.app.economy.recordStudyAttempt({ isCorrect: false, isFirstTry: false });
           this.app.worlds.mission.showAllyDemoHelper();
+          this.app.showToast('📕 已自动收入错题本，看完队友示范再答一次！', 2200);
         } else {
+          if (this._triedWrongIds.size === 0) this._sessionWrongCount += 1;
           this._triedWrongIds.add(optId);
+          this.app.economy.recordStudyAttempt({ isCorrect: false, isFirstTry: false });
           this.app.worlds.mission.playSoftHintFeedback();
+          this.app.showToast('📕 已自动记入错题本，看看线索再试一次~', 2000);
         }
         this.app.refreshHud();
         this.renderMission();
@@ -440,11 +478,16 @@ export class MissionController {
     return this._isGrade4Pinyin() ? getGrade4PinyinDrillById(drillId) : content.getPinyinDrillById(drillId);
   }
 
-  async openPinyinHub(drillId = null) {
+  async openPinyinHub(drillId = null, targetItemId = null) {
+    this.subject = 'pinyin';
     const summary = this._getPinyinSummary();
     const chosenId = drillId || summary.recommendedNextDrill?.id || summary.nextDrillId || summary.drills[0]?.id;
     this.pinyinDrill = this._getPinyinDrill(chosenId);
-    this.pinyinIdx = 0;
+    const targetIdx = targetItemId
+      ? Math.max(0, (this.pinyinDrill?.items || []).findIndex((it) => it.id === targetItemId))
+      : 0;
+    this.pinyinIdx = targetIdx;
+    this._pinyinResults = {};
     this._resetPinyinItem();
 
     await this.app.switchView('mission');
@@ -462,6 +505,7 @@ export class MissionController {
     };
     this.pinyinLock = { initial: false, final: false };
     this.pinyinFeedback = null;
+    this._pinyinHadWrongOnWord = false;
     this._pinyinPickerOpen = false;
     this.app.worlds.mission?.updatePinyinSlotLabel?.(0, '声', false);
     this.app.worlds.mission?.updatePinyinSlotLabel?.(1, '韵', false);
@@ -485,10 +529,27 @@ export class MissionController {
       ? core.formatToneSyllable(this.pinyinPick.initial, this.pinyinPick.finalStr, this.pinyinPick.tone)
       : `${hasInit ? (this.pinyinPick.initial || '零') : '_'} · ${hasFin ? this.pinyinPick.finalStr.replace(/v/g, 'ü') : '_'} · ${hasTone ? toneIcons[this.pinyinPick.tone] : '_'}`;
 
+    const pyDotsHtml = (this.pinyinDrill.items || [])
+      .map((w, idx) => {
+        const res = this._pinyinResults[idx];
+        const cls = idx === this.pinyinIdx
+          ? (this.pinyinFeedback?.isCorrect ? (res === 'hint' ? 'hint' : 'done') : 'current')
+          : res === 'hint'
+            ? 'hint'
+            : res === 'first'
+              ? 'done'
+              : '';
+        return `<span class="step-dot ${cls}" title="${w.hanzi}">${cls === 'done' ? '✓' : w.hanzi}</span>`;
+      })
+      .join('');
+
     this.panel.classList.add('pinyin-compact');
     this.panel.innerHTML = `
       <div class="mission-head py-top-row">
-        <span class="mission-badge">🔥 ${gradeTag}·${this.pinyinDrill.title}（${this.pinyinIdx + 1}/${this.pinyinDrill.items.length} · 组 ${drillIndex}/${summary.totalDrills || 8}）</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="mission-badge">🔥 ${gradeTag}·${this.pinyinDrill.title}（${this.pinyinIdx + 1}/${this.pinyinDrill.items.length} · 组 ${drillIndex}/${summary.totalDrills || 8}）</span>
+          <div class="step-dots">${pyDotsHtml}</div>
+        </div>
         <div class="btn-row">
           <button class="action-btn secondary" id="py-drill-toggle" aria-expanded="${this._pinyinPickerOpen ? 'true' : 'false'}">📚 切换关卡 ${this._pinyinPickerOpen ? '▴' : '▾'}</button>
           <button class="action-btn secondary" id="py-exit">🏝️ 回生态岛</button>
@@ -641,11 +702,31 @@ export class MissionController {
         this.app.store.recordPinyinAttempt(item, res);
       }
       if (res.isCorrect) {
+        const isFirst = !this._pinyinHadWrongOnWord;
+        this._pinyinResults[this.pinyinIdx] = isFirst ? 'first' : 'hint';
+        this.app.economy.recordStudyAttempt({ isCorrect: true, isFirstTry: isFirst });
+        if (isFirst) {
+          const cleared = this.app.economy.resolvePinyinMistake(item.id);
+          if (cleared) {
+            const bonus = this.app.economy.awardMistakeSolved(`py_${item.id}`);
+            if (bonus.claimed) this.app.showToast('🎉 攻克拼音易错字！奖励 🧱+1 积木币！', 2200);
+          }
+        }
         this.app.worlds.mission.updatePinyinSlotLabel(2, ['ˉ', 'ˊ', 'ˇ', 'ˋ'][this.pinyinPick.tone - 1], true);
         this.app.worlds.mission.playHitCelebration(2);
         this.app.showCheerBanner(HIT_CHEERS.pinyin);
       } else {
+        this._pinyinHadWrongOnWord = true;
+        this.app.economy.recordStudyAttempt({ isCorrect: false, isFirstTry: false });
+        this.app.economy.recordPinyinMistake({
+          item,
+          drillId: this.pinyinDrill.id,
+          drillTitle: this.pinyinDrill.title,
+          grade: this.app.getActiveGrade(),
+          clue: res.specificClue,
+        });
         this.app.worlds.mission.playSoftHintFeedback();
+        this.app.showToast(`📕 「${item.hanzi}」已自动收入错题本！`, 2000);
       }
       this.app.refreshHud();
       this.renderPinyinForge();
