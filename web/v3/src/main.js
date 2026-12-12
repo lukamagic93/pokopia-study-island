@@ -24,6 +24,7 @@ import {
   HOUSE_THEME_CATALOG,
   V3_BOX_THEME,
 } from './engine/economyV3.js';
+import { ChapterManager } from './engine/chapterManager.js';
 
 const { core, constants } = window.BlockAgentEngine;
 const V3_EXTRA_EQUIP_KEY = 'pokopia_v3_extra_equipped_v2';
@@ -56,6 +57,7 @@ class PokopiaApp {
     this.growth = core.createGrowthHub({ storage: this.storage });
     this.growth.syncFromStore(this.store);
     this.economy = new EconomyV3(this.store, this.growth);
+    this.chapters = new ChapterManager(this.store);
 
     this.sound = new PokopiaSound();
     this.sound.setMuted(Boolean(this.store.getProfile().soundMuted));
@@ -236,14 +238,18 @@ class PokopiaApp {
   }
 
   getProgressMap() {
-    const cards = this.store.getHomeCards();
+    const activeGrade = this.getActiveGrade();
     const map = {};
-    for (const c of cards) {
-      map[c.subject] = c.progressTotal > 0 ? c.progressCurrent / c.progressTotal : 0;
+    for (const subj of ['chinese', 'math', 'english', 'science']) {
+      const ov = this.chapters.getSubjectOverview(activeGrade, subj);
+      const activeFrac = ov.allCompleted ? 0 : (ov.activeProgressCurrent / Math.max(1, ov.activeProgressTotal));
+      map[subj] = Math.min(1, (ov.completedCount + activeFrac) / Math.max(1, ov.totalChapters));
     }
     const py = this.getActivePinyinSummary();
     const done = (py.completedDrillIds || []).length;
-    map.pinyin = py.totalDrills > 0 ? done / py.totalDrills : 0;
+    const pyDraft = this.economy.getPinyinDraft(activeGrade);
+    const pyFrac = pyDraft ? pyDraft.idx / Math.max(1, pyDraft.total) : 0;
+    map.pinyin = py.totalDrills > 0 ? Math.min(1, (done + pyFrac) / py.totalDrills) : 0;
     return map;
   }
 
@@ -493,23 +499,29 @@ class PokopiaApp {
       btn.classList.toggle('hidden', !enabledSubjects.includes(subj));
     });
 
-    const cards = this.store.getHomeCards();
-    const cardMap = new Map(cards.map((c) => [c.subject, c]));
     const mistakeCounts = this.getMistakeCountsBySubject();
     const studyStats = this.economy.getTodayStudyStats();
 
-    let doneStations = 0;
+    let totalClearedChapters = 0;
+    let totalAllChapters = 0;
     const py = this.getActivePinyinSummary();
     const pyDone = (py.completedDrillIds || []).length;
     const pyTotal = py.totalDrills || 8;
+    const chapterOverviews = {};
 
-    for (const c of cards) {
-      if (!enabledSubjects.includes(c.subject)) continue;
-      if ((c.progressCurrent || 0) >= (c.progressTotal || 1)) doneStations += 1;
+    for (const subj of enabledSubjects) {
+      if (subj === 'pinyin') {
+        totalClearedChapters += pyDone;
+        totalAllChapters += pyTotal;
+      } else {
+        const ov = this.chapters.getSubjectOverview(activeGrade, subj);
+        chapterOverviews[subj] = ov;
+        totalClearedChapters += ov.completedCount;
+        totalAllChapters += ov.totalChapters;
+      }
     }
-    if (enabledSubjects.includes('pinyin') && pyDone >= pyTotal) doneStations += 1;
 
-    // Render rich "目前学到哪了" progress cards inside the expandable Quest Popover!
+    // Render rich "目前学到哪了" textbook chapter progress cards inside the expandable Quest Popover!
     const popEl = document.getElementById('subject-popover');
     if (popEl) {
       const SUBJ_UI = {
@@ -521,34 +533,39 @@ class PokopiaApp {
       };
       const rowsHtml = enabledSubjects.map((subj) => {
         const ui = SUBJ_UI[subj] || { icon: '📘', name: subj, cls: '' };
-        let cur = 0;
-        let tot = 5;
+        let pct = 0;
+        let done = false;
+        let statusTxt = '';
         let lessonTitle = '';
-        let pyDraft = null;
         if (subj === 'pinyin') {
-          cur = pyDone;
-          tot = pyTotal;
-          pyDraft = this.economy.getPinyinDraft(activeGrade);
+          const pyDraft = this.economy.getPinyinDraft(activeGrade);
+          const frac = (pyDone + (pyDraft ? pyDraft.idx / Math.max(1, pyDraft.total) : 0)) / Math.max(1, pyTotal);
+          pct = Math.min(100, Math.round(frac * 100));
+          done = pyDone >= pyTotal;
           lessonTitle = pyDraft
             ? `${pyDraft.drillTitle}（做到第 ${pyDraft.idx}/${pyDraft.total} 字）`
             : (py.drills?.find((d) => !d.completed)?.title || '全部拼音组已通关');
+          statusTxt = done
+            ? `✅ ${pyTotal}/${pyTotal}组全通`
+            : pyDraft
+              ? `${pyDone}/${pyTotal}组 · ${pyDraft.idx}/${pyDraft.total}字`
+              : `${pyDone}/${pyTotal} 组`;
         } else {
-          const c = cardMap.get(subj);
-          cur = c?.progressCurrent || 0;
-          tot = c?.progressTotal || 5;
-          lessonTitle = c?.todayTitle || '今日闯关';
+          const ov = chapterOverviews[subj];
+          const ch = ov.activeChapter;
+          done = ov.allCompleted;
+          const activeFrac = done ? 0 : ov.activeProgressCurrent / Math.max(1, ov.activeProgressTotal);
+          pct = Math.min(100, Math.round(((ov.completedCount + activeFrac) / Math.max(1, ov.totalChapters)) * 100));
+          lessonTitle = done
+            ? `全册 ${ov.totalChapters} 个单元已全部通关！`
+            : `${ch?.unitTag || `第${ov.activeChapterNo}单元`} · ${ch?.title || ''}`;
+          statusTxt = done
+            ? `🏆 ${ov.totalChapters}/${ov.totalChapters}章全通`
+            : ov.activeProgressCurrent > 0
+              ? `已通${ov.completedCount}/${ov.totalChapters}章 · ${ov.activeProgressCurrent}/${ov.activeProgressTotal}题`
+              : `已通 ${ov.completedCount}/${ov.totalChapters} 章`;
         }
-        const frac = subj === 'pinyin' && pyDraft ? (cur + pyDraft.idx / Math.max(1, pyDraft.total)) / Math.max(1, tot) : cur / Math.max(1, tot);
-        const pct = Math.min(100, Math.round(frac * 100));
-        const done = cur >= tot;
         const mCnt = mistakeCounts[subj] || 0;
-        const statusTxt = done
-          ? '✅ 已通关'
-          : subj === 'pinyin' && pyDraft
-            ? `${cur}/${tot}组 · ${pyDraft.idx}/${pyDraft.total}字`
-            : cur > 0
-              ? `做到第 ${cur}/${tot} ${subj === 'pinyin' ? '组' : '题'}`
-              : `未开始 (0/${tot})`;
         return `
           <button class="subj-prog-card ${ui.cls} ${done ? 'is-done' : ''}" data-subj="${subj}">
             <div class="subj-prog-top">
@@ -563,7 +580,7 @@ class PokopiaApp {
 
       popEl.innerHTML = `
         <div class="pop-summary-bar">
-          <span>📊 今日学习进度：已完成 <strong>${doneStations}/${enabledSubjects.length}</strong> 科 · 今日共答 <strong>${studyStats.dailyAnswered}</strong> 题 · 待攻克错题 <strong>${mistakeCounts.total}</strong> 道</span>
+          <span>📚 课本进度：已通关 <strong>${totalClearedChapters}/${totalAllChapters}</strong> 章 · 今日共答 <strong>${studyStats.dailyAnswered}</strong> 题 · 待攻克错题 <strong>${mistakeCounts.total}</strong> 道</span>
           <button class="action-btn secondary" id="pop-open-mistakes" style="min-height:32px;padding:4px 10px;font-size:12.5px;">📕 打开错题本</button>
         </div>
         <div class="pop-subj-grid">${rowsHtml}</div>
@@ -582,15 +599,14 @@ class PokopiaApp {
       });
     }
 
-    const totalStations = enabledSubjects.length || 5;
     // Update single unified Quest Progress Hub capsule!
     const nextRec = this._getNextRecommendedSubject();
     const qText = document.getElementById('quest-hub-text');
     if (qText) {
       const errSuffix = mistakeCounts.total > 0 ? ` · 错${mistakeCounts.total}` : '';
       qText.textContent = nextRec
-        ? `🎯 今日进度 ${doneStations}/${totalStations} · 下一站：${nextRec.shortLabel}${errSuffix}`
-        : `🏆 今日${totalStations === 4 ? '四' : '五'}科全通关！${errSuffix}`;
+        ? `📚 章节进度 ${totalClearedChapters}/${totalAllChapters} · 下一站：${nextRec.shortLabel}${errSuffix}`
+        : `🏆 全册章节全部通关！${errSuffix}`;
     }
 
     // Separate Dock Badges cleanly: Mistakes on 📕 错题本, Capsules on 🏆 成长中心!
@@ -618,17 +634,21 @@ class PokopiaApp {
       science: { full: '科学·奇趣科学营地', short: '科学' },
       pinyin:  { full: '拼音·符文熔炉', short: '拼音' },
     };
-    const enabledSubjects = this.getSubjectsForGrade();
-    const cards = this.store.getHomeCards().filter((c) => enabledSubjects.includes(c.subject));
-    const unfinished = cards.find((c) => (c.progressCurrent || 0) < (c.progressTotal || 1));
-    if (unfinished) {
-      const m = LABEL_MAP[unfinished.subject] || { full: unfinished.subject, short: unfinished.subject };
-      return { id: unfinished.subject, label: m.full, shortLabel: m.short };
-    }
-    if (enabledSubjects.includes('pinyin')) {
-      const py = this.getActivePinyinSummary();
-      if ((py.completedDrillIds || []).length < (py.totalDrills || 8)) {
-        return { id: 'pinyin', label: LABEL_MAP.pinyin.full, shortLabel: LABEL_MAP.pinyin.short };
+    const activeGrade = this.getActiveGrade();
+    const enabledSubjects = this.getSubjectsForGrade(activeGrade);
+    for (const subj of enabledSubjects) {
+      if (subj === 'pinyin') {
+        const py = this.getActivePinyinSummary();
+        if ((py.completedDrillIds || []).length < (py.totalDrills || 8)) {
+          return { id: 'pinyin', label: LABEL_MAP.pinyin.full, shortLabel: LABEL_MAP.pinyin.short };
+        }
+      } else {
+        const ov = this.chapters.getSubjectOverview(activeGrade, subj);
+        if (!ov.allCompleted) {
+          const m = LABEL_MAP[subj] || { full: subj, short: subj };
+          const tag = ov.activeChapter?.unitTag ? `${m.short}·${ov.activeChapter.unitTag}` : m.short;
+          return { id: subj, label: m.full, shortLabel: tag };
+        }
       }
     }
     return null;
@@ -876,24 +896,32 @@ class PokopiaApp {
       }
     }
 
+    const activeGrade = this.getActiveGrade();
     const rec = this._getNextRecommendedSubject();
-    const cards = this.store.getHomeCards();
     const py = this.getActivePinyinSummary();
-    const pyDraft = this.economy.getPinyinDraft(this.getActiveGrade());
+    const pyDraft = this.economy.getPinyinDraft(activeGrade);
     const mistakeCounts = this.getMistakeCountsBySubject();
     const progInfo = {
       pinyin: {
+        isPinyin: true,
         cur: (py.completedDrillIds || []).length,
         tot: py.totalDrills || 8,
         draft: pyDraft,
       },
     };
-    cards.forEach((c) => {
-      progInfo[c.subject] = {
-        cur: c.progressCurrent || 0,
-        tot: c.progressTotal || 5,
+    for (const subj of ['chinese', 'math', 'english', 'science']) {
+      const ov = this.chapters.getSubjectOverview(activeGrade, subj);
+      progInfo[subj] = {
+        isPinyin: false,
+        clearedChapters: ov.completedCount,
+        totalChapters: ov.totalChapters,
+        allCompleted: ov.allCompleted,
+        chapterNo: ov.activeChapterNo,
+        unitTag: ov.activeChapter?.unitTag || `第${ov.activeChapterNo}章`,
+        cur: ov.activeProgressCurrent,
+        tot: ov.activeProgressTotal,
       };
-    });
+    }
 
     const hudBottom = document.getElementById('top-hud')?.getBoundingClientRect().bottom || 80;
     const minY = Math.max(114, Math.ceil(hudBottom + 54));
@@ -902,25 +930,44 @@ class PokopiaApp {
     for (const lm of projected) {
       const el = container.querySelector(`[data-lm="${lm.id}"]`);
       if (!el) continue;
-      const info = progInfo[lm.id] || { cur: 0, tot: 5 };
-      const draftFrac = info.draft ? info.draft.idx / Math.max(1, info.draft.total) : 0;
-      const pct = Math.min(100, Math.round(((info.cur + draftFrac) / Math.max(1, info.tot)) * 100));
-      const isDone = info.cur >= info.tot;
-      const isInProg = (info.cur > 0 || Boolean(info.draft)) && !isDone;
+      const info = progInfo[lm.id] || { isPinyin: false, clearedChapters: 0, totalChapters: 4, cur: 0, tot: 5, chapterNo: 1 };
+      let pct = 0;
+      let isDone = false;
+      let isInProg = false;
+      let progBadge = '';
+
+      if (info.isPinyin) {
+        const draftFrac = info.draft ? info.draft.idx / Math.max(1, info.draft.total) : 0;
+        pct = Math.min(100, Math.round(((info.cur + draftFrac) / Math.max(1, info.tot)) * 100));
+        isDone = info.cur >= info.tot;
+        isInProg = (info.cur > 0 || Boolean(info.draft)) && !isDone;
+        progBadge = isDone
+          ? `<small class="lm-prog done">🏆 ${info.tot}/${info.tot}组</small>`
+          : info.draft
+            ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}组 · ${info.draft.idx}/${info.draft.total}字</small>`
+            : isInProg
+              ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}组</small>`
+              : `<small class="lm-prog">${info.cur}/${info.tot}组</small>`;
+      } else {
+        const activeFrac = info.allCompleted ? 0 : info.cur / Math.max(1, info.tot);
+        pct = Math.min(100, Math.round(((info.clearedChapters + activeFrac) / Math.max(1, info.totalChapters)) * 100));
+        isDone = Boolean(info.allCompleted);
+        isInProg = !isDone && (info.clearedChapters > 0 || info.cur > 0);
+        progBadge = isDone
+          ? `<small class="lm-prog done">🏆 ${info.totalChapters}/${info.totalChapters}章</small>`
+          : info.cur > 0
+            ? `<small class="lm-prog active">▶ ${info.unitTag} ${info.cur}/${info.tot}</small>`
+            : info.clearedChapters > 0
+              ? `<small class="lm-prog active">已通${info.clearedChapters}/${info.totalChapters}章 · ${info.unitTag}</small>`
+              : `<small class="lm-prog">${info.unitTag} 0/${info.tot}</small>`;
+      }
+
       const isRec = !isDone && rec && rec.id === lm.id;
       const mCnt = mistakeCounts[lm.id] || 0;
 
       el.classList.toggle('recommended', Boolean(isRec));
       el.classList.toggle('completed', isDone);
       el.classList.toggle('in-progress', isInProg);
-
-      const progBadge = isDone
-        ? `<small class="lm-prog done">✅ 已通关</small>`
-        : info.draft
-          ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot} · ${info.draft.idx}/${info.draft.total}字</small>`
-          : isInProg
-            ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}</small>`
-            : `<small class="lm-prog">${info.cur}/${info.tot}</small>`;
       const errBadge = mCnt > 0 ? `<span class="lm-err-pill">错${mCnt}</span>` : '';
       const recBadge = isRec ? '<span class="lm-rec-pill">⭐推荐</span>' : '';
       const barHtml = `<span class="lm-bar-track"><span class="lm-bar-fill" style="width:${pct}%;"></span></span>`;

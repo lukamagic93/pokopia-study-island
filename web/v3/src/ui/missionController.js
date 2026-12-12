@@ -34,6 +34,9 @@ export class MissionController {
     this._settledReport = null;
     this._completedBackupSnapshot = null;
     this._isCompletedPrompt = false;
+    this._isReplay = false;
+    this._chapterMeta = null; // { chapterNo, totalChapters, nextChapter }
+    this._chapterPickerOpen = false;
     this.pinyinDrill = null;
     this.pinyinIdx = 0;
     this._pinyinResults = {}; // itemIndex -> 'first' | 'hint'
@@ -43,12 +46,15 @@ export class MissionController {
     this.pinyinFeedback = null;
   }
 
-  async openSubject(subject, mode = 'today') {
+  async openSubject(subject, opts = {}) {
     const allowed = this.app.getSubjectsForGrade?.() || ['chinese', 'math', 'english', 'science', 'pinyin'];
     if (!allowed.includes(subject)) {
       this.app.showToast('🚀 当前年级没有这个科目哦，已为你保留其他冒险！', 2400);
       return;
     }
+    const missionId = typeof opts === 'object' ? (opts?.missionId || null) : null;
+    const forceReplay = typeof opts === 'object' ? Boolean(opts?.forceReplay) : opts === 'replay';
+
     this.subject = subject;
     this._triedWrongIds = new Set();
     this._trackedQid = null;
@@ -58,24 +64,32 @@ export class MissionController {
     this._settledReport = null;
     this._completedBackupSnapshot = null;
     this._isCompletedPrompt = false;
+    this._isReplay = forceReplay;
+    this._chapterPickerOpen = false;
     if (subject === 'pinyin') {
       await this.openPinyinHub();
       return;
     }
 
-    const res = this.app.store.startOrResumeMission(subject, { mode });
-    if (!res) {
-      this.app.showToast('为你开启今日新挑战！');
-      return this.openSubject(subject, 'today');
+    const grade = this.app.getActiveGrade?.() || 'grade2';
+    const activeRes = this.app.chapters.openChapterSession(grade, subject, missionId, { forceReplay });
+    if (!activeRes) {
+      this.app.showToast('当前学科章节正在准备中~');
+      return;
     }
 
-    let activeRes = res;
-    if (res.mode === 'completed') {
-      // NEVER silently wipe a completed 5/5 mission back to 0/5! Show a safe review confirmation card instead.
-      this._completedBackupSnapshot = JSON.parse(JSON.stringify(res.snapshot));
+    this._chapterMeta = {
+      chapterNo: activeRes.chapterNo || 1,
+      totalChapters: activeRes.totalChapters || 1,
+      nextChapter: activeRes.nextChapter || null,
+    };
+
+    if (activeRes.mode === 'completed') {
+      // NEVER silently wipe a completed chapter! Show a safe review / next-chapter prompt instead.
+      this._completedBackupSnapshot = JSON.parse(JSON.stringify(activeRes.snapshot));
       this._isCompletedPrompt = true;
     } else if (activeRes.snapshot) {
-      // Restore visual step-dot history & auto-skip any already-answered question if saved during HIT_SUCCESS!
+      // Restore visual step-dot history for resumed chapters!
       const qs = activeRes.mission?.questions || [];
       const ansSet = new Set(activeRes.snapshot.answeredQuestionIds || []);
       const wrongMap = activeRes.snapshot.wrongCountByQuestion || {};
@@ -85,17 +99,6 @@ export class MissionController {
         }
       });
       this._sessionWrongCount = Object.values(wrongMap).filter((n) => n > 0).length;
-      if (
-        !activeRes.snapshot.isFinished &&
-        activeRes.snapshot.currentQuestionIndex < qs.length &&
-        ansSet.has(qs[activeRes.snapshot.currentQuestionIndex]?.id)
-      ) {
-        const firstUnanswered = qs.findIndex((mq) => !ansSet.has(mq.id));
-        if (firstUnanswered >= 0) {
-          activeRes.snapshot.currentQuestionIndex = firstUnanswered;
-          this.app.store.saveAndExit(subject, activeRes.snapshot);
-        }
-      }
     }
 
     this.ctx = core.createCombatContext(activeRes.mission, activeRes.snapshot, Date.now());
@@ -109,11 +112,140 @@ export class MissionController {
     this.renderMission();
   }
 
+  _persistCurrentChapter() {
+    if (!this.ctx?.snapshot || !this.subject || this.subject === 'pinyin') return;
+    const grade = this.app.getActiveGrade?.() || 'grade2';
+    this.app.chapters.saveChapterSnapshot(grade, this.subject, this.ctx.snapshot, { isReplay: this._isReplay });
+  }
+
+  _settleCurrentBlock(segNo, isFinal) {
+    const grade = this.app.getActiveGrade?.() || 'grade2';
+    const snap = this.ctx.snapshot;
+    const mission = this.ctx.mission;
+    const qs = mission.questions || [];
+    const blockQs = qs.filter((item) => (mission.totalSegments === 2 ? item.segmentIndex === segNo : true));
+    const wrongMap = snap.wrongCountByQuestion || {};
+    const computedFirst = blockQs.filter((item) => (wrongMap[item.id] || 0) === 0).length;
+    const computedTotal = blockQs.length || 5;
+
+    let coreReport = {
+      segmentNumber: segNo,
+      firstTryCorrectInBlock: computedFirst,
+      answeredInBlock: computedTotal,
+      isReplayWithoutNewReward: this._isReplay,
+    };
+    try {
+      const r = this.app.store.settleSegmentOrMission(this.subject, snap, mission);
+      if (r && typeof r.answeredInBlock === 'number') {
+        coreReport = {
+          ...r,
+          firstTryCorrectInBlock: r.firstTryCorrectInBlock ?? computedFirst,
+          answeredInBlock: r.answeredInBlock || computedTotal,
+        };
+      }
+    } catch (_e) {}
+
+    if (isFinal) {
+      this.app.chapters.markChapterCompleted(grade, this.subject, mission.missionId);
+    } else {
+      this.app.chapters.saveChapterSnapshot(grade, this.subject, snap, { isReplay: this._isReplay });
+    }
+
+    const ecoReport = this.app.economy.awardMission({
+      subject: this.subject,
+      missionId: mission.missionId,
+      segmentNumber: coreReport.segmentNumber || segNo,
+      firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
+      totalQuestions: coreReport.answeredInBlock || computedTotal,
+      isReplay: Boolean(this._isReplay),
+    });
+
+    this.app.growth.syncFromStore(this.app.store);
+    if (ecoReport.claimed && ecoReport.starsAdded > 0) {
+      try {
+        this.app.growth.recordLearningEvent?.({
+          eventKey: `v3_ch:${mission.missionId}:s${segNo}`,
+          title: `${mission.unitTag || ''} ${mission.title}`.trim(),
+          starsAdded: ecoReport.starsAdded,
+          grantCapsule: false,
+        });
+      } catch (_e) {}
+    }
+
+    this._chapterMeta = {
+      ...(this._chapterMeta || {}),
+      nextChapter: this.app.chapters.getNextChapterAfter(grade, this.subject, mission.missionId),
+    };
+    this._settledReport = { ...coreReport, eco: ecoReport };
+    this.app.refreshHud();
+    return this._settledReport;
+  }
+
+  _buildChapterDrawerHtml() {
+    if (!this._chapterPickerOpen || !this.subject || this.subject === 'pinyin') return '';
+    const grade = this.app.getActiveGrade?.() || 'grade2';
+    const ov = this.app.chapters.getSubjectOverview(grade, this.subject);
+    const activeMid = this.ctx?.mission?.missionId;
+    return `
+      <div class="chapter-drawer">
+        <div class="chapter-drawer-head">
+          <strong>📚 课本章节目录（已通关 ${ov.completedCount}/${ov.totalChapters} 章）</strong>
+          <small>按学校上课进度，点任意章节即可切换，每章独立保存断点</small>
+        </div>
+        <div class="chapter-drawer-list">
+          ${ov.chapters
+            .map((ch) => {
+              const isCur = ch.missionId === activeMid;
+              const statusBadge = ch.completed
+                ? `<span class="ch-pill done">✅ 已通关</span>`
+                : ch.inProgress
+                  ? `<span class="ch-pill active">▶ ${ch.progressCurrent}/${ch.progressTotal}题</span>`
+                  : `<span class="ch-pill">未开始</span>`;
+              return `
+                <button class="chapter-item ${isCur ? 'current' : ''} ${ch.completed ? 'is-done' : ''}" data-pick-chapter="${ch.missionId}">
+                  <div class="ch-item-top">
+                    <span class="ch-unit">${ch.unitTag} · ${ch.title}</span>
+                    ${statusBadge}
+                  </div>
+                  <div class="ch-lesson">${ch.lessonLabel || ''}</div>
+                </button>`;
+            })
+            .join('')}
+        </div>
+      </div>`;
+  }
+
+  _bindChapterDrawer() {
+    this.panel.querySelector('#m-chapter-toggle')?.addEventListener('click', () => {
+      this._chapterPickerOpen = !this._chapterPickerOpen;
+      this.app.sound.playPop();
+      this.renderMission();
+    });
+    this.panel.querySelectorAll('[data-pick-chapter]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const targetId = b.dataset.pickChapter;
+        this._chapterPickerOpen = false;
+        this.app.sound.playPop();
+        if (targetId === this.ctx?.mission?.missionId && !this._isCompletedPrompt) {
+          this.renderMission();
+          return;
+        }
+        // Bank current chapter progress cleanly before jumping!
+        if (this.ctx?.phase === 'HIT_SUCCESS') {
+          this.ctx = core.acknowledgeHitAndAdvance(this.ctx, Date.now());
+          this.app.combatCtx = this.ctx;
+        }
+        this._persistCurrentChapter();
+        await this.openSubject(this.subject, { missionId: targetId });
+      });
+    });
+  }
+
   async skipDemo() {
     if (!this.ctx || this.ctx.phase !== 'DEMO_GUIDE') return;
     this.ctx = core.skipDemo(this.ctx, Date.now());
     this.app.combatCtx = this.ctx;
-    this.app.store.saveAndExit(this.subject, this.ctx.snapshot);
+    this._persistCurrentChapter();
     if (this.subject === 'math' || this.subject === 'science') {
       await this.app.worlds.mission.prepareSubject(this.subject, this.ctx.currentQuestion);
     }
@@ -131,39 +263,47 @@ export class MissionController {
     const total = this.ctx.mission.questions.length;
     const qNum = Math.min(snap.currentQuestionIndex + 1, total);
     const gradeTag = this.app.getActiveGrade?.() === 'grade4' ? '四上' : '二上';
+    const chNo = this._chapterMeta?.chapterNo || this.ctx.mission.chapterNo || 1;
+    const chTot = this._chapterMeta?.totalChapters || 1;
+    const unitTag = this.ctx.mission.unitTag || `第${chNo}单元`;
+    const chapterToggleBtn = `<button class="action-btn secondary" id="m-chapter-toggle" aria-expanded="${this._chapterPickerOpen ? 'true' : 'false'}">📚 章节目录 (${chNo}/${chTot}) ${this._chapterPickerOpen ? '▴' : '▾'}</button>`;
+    const drawerHtml = this._buildChapterDrawerHtml();
 
-    // 0. COMPLETED REVIEW PROMPT (prevents accidental 5/5 -> 0/5 reset!)
+    // 0. COMPLETED REVIEW PROMPT (prevents accidental 5/5 -> 0/5 reset & offers Next Chapter!)
     if (this._isCompletedPrompt) {
+      const nextCh = this._chapterMeta?.nextChapter;
       this.panel.innerHTML = `
         <div class="mission-head">
-          <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">🏆 ${gradeTag}·${meta.displayName} · 今日已通关（${total}/${total}）</span>
-          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
-        </div>
-        <div class="mission-prompt">🎉 今日课题「${this.ctx.mission.title || meta.displayName}」已经全部通关啦！</div>
-        <div class="mission-feedback">
-          <span>重温复习不会清除今天的通关记录；也可以直接去错题本巩固薄弱题哦~</span>
+          <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">🏆 ${gradeTag}·${meta.displayName} · ${unitTag} 已通关（${total}/${total}）</span>
           <div class="btn-row">
-            <button class="action-btn gold" id="m-start-replay">🔄 重温复习一遍</button>
+            ${chapterToggleBtn}
+            <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          </div>
+        </div>
+        ${drawerHtml}
+        <div class="mission-prompt">🎉 ${unitTag}「${this.ctx.mission.title || meta.displayName}」已经通关啦！</div>
+        <div class="mission-feedback">
+          <span>${nextCh ? `下一章「${nextCh.unitTag} · ${nextCh.title}」等你来挑战，或重温本章（不清除通关记录）！` : '本学科全册章节已全部通关，太厉害了！随时可以点「章节目录」重温任意单元~'}</span>
+          <div class="btn-row">
+            ${nextCh ? `<button class="action-btn orange-mega" id="m-go-next-ch">➡️ 挑战下一章：${nextCh.unitTag}</button>` : ''}
+            <button class="action-btn gold" id="m-start-replay">🔄 重温本章</button>
             <button class="action-btn secondary" id="m-go-mistakes">📕 去错题本</button>
             <button class="action-btn" id="m-back-island">🏝️ 回生态岛</button>
           </div>
         </div>
       `;
+      this._bindChapterDrawer();
       this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.saveAndReturn());
       this.panel.querySelector('#m-back-island')?.addEventListener('click', () => this.saveAndReturn());
+      this.panel.querySelector('#m-go-next-ch')?.addEventListener('click', async () => {
+        if (nextCh) await this.openSubject(this.subject, { missionId: nextCh.missionId });
+      });
       this.panel.querySelector('#m-go-mistakes')?.addEventListener('click', async () => {
         await this.saveAndReturn();
         this.app.openModal('mistakes');
       });
       this.panel.querySelector('#m-start-replay')?.addEventListener('click', async () => {
-        this._isCompletedPrompt = false;
-        this._qResults = {};
-        this._sessionWrongCount = 0;
-        const replayRes = this.app.store.startOrResumeMission(this.subject, { mode: 'replay' });
-        this.ctx = core.createCombatContext(replayRes.mission, replayRes.snapshot, Date.now());
-        this.app.combatCtx = this.ctx;
-        await this.app.worlds.mission.prepareSubject(this.subject, this.ctx.currentQuestion);
-        this.renderMission();
+        await this.openSubject(this.subject, { missionId: this.ctx.mission.missionId, forceReplay: true });
       });
       return;
     }
@@ -173,15 +313,20 @@ export class MissionController {
       const dq = this.ctx.mission.demoQuestion;
       this.panel.innerHTML = `
         <div class="mission-head">
-          <span class="mission-badge">🌟 ${gradeTag}·${meta.displayName} · 战前热身（不计分）</span>
-          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          <span class="mission-badge">🌟 ${gradeTag}·${meta.displayName} · ${unitTag} 战前热身（不计分）</span>
+          <div class="btn-row">
+            ${chapterToggleBtn}
+            <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          </div>
         </div>
+        ${drawerHtml}
         <div class="mission-prompt">👀 先看一小步：${dq ? dq.prompt : '看清题目再点大按钮哦！'}</div>
         <div class="mission-feedback">
           <span>💡 先想一想再点选项，答错不扣星，还有线索和队友帮忙！</span>
           <button class="action-btn orange-mega" id="m-go-aim">🚀 开始第 1 题！</button>
         </div>
       `;
+      this._bindChapterDrawer();
       this.panel.querySelector('#m-go-aim')?.addEventListener('click', () => this.skipDemo());
       this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.saveAndReturn());
       return;
@@ -192,18 +337,7 @@ export class MissionController {
       const settleKey = `${this.ctx.mission.missionId}:seg:${snap.currentQuestionIndex}`;
       if (this._settledCacheKey !== settleKey) {
         this._settledCacheKey = settleKey;
-        const coreReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
-        this.app.growth.syncFromStore(this.app.store);
-        const ecoReport = this.app.economy.awardMission({
-          subject: this.subject,
-          missionId: this.ctx.mission.missionId,
-          segmentNumber: 1,
-          firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
-          totalQuestions: coreReport.answeredInBlock || 5,
-          isReplay: Boolean(coreReport.isReplayWithoutNewReward),
-        });
-        this._settledReport = { ...coreReport, eco: ecoReport };
-        this.app.refreshHud();
+        this._settleCurrentBlock(1, false);
         this.app.sound.playVictory();
       }
       const eco = this._settledReport?.eco || {};
@@ -214,24 +348,30 @@ export class MissionController {
           ? `再完成 ${wallet.stampsNeededForNext} 项学习任务即可领 1 颗盲盒！`
           : '今日 2 颗盲盒已全部领完，明天继续加油！';
       const rewardLine = !eco.claimed
-        ? '🎉 彩虹桥前半段复习通关！（本段今日首通奖励已领过）'
+        ? '🎉 前半段复习通关！（本段首通奖励已领过）'
         : `${eco.tierLabel}！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}（独立首答 ${this._settledReport.firstTryCorrectInBlock || 0}/${this._settledReport.answeredInBlock || 5}）`;
       this.panel.innerHTML = `
         <div class="mission-head">
-          <span class="mission-badge">🏁 数学前半段（5 题）完成！</span>
-          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          <span class="mission-badge">🏁 ${unitTag} · 前半段（5 题）完成！</span>
+          <div class="btn-row">
+            ${chapterToggleBtn}
+            <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          </div>
         </div>
+        ${drawerHtml}
         <div class="mission-prompt">${rewardLine}</div>
         <div class="mission-feedback">
           <span>${capHint} 进度已保存到第 ${snap.currentQuestionIndex + 1} 题。</span>
           <button class="action-btn orange-mega" id="m-next-seg">继续后半段（第 6～10 题）→</button>
         </div>
       `;
+      this._bindChapterDrawer();
       this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.saveAndReturn());
       this.panel.querySelector('#m-next-seg')?.addEventListener('click', async () => {
         this.ctx = core.continueNextSegment(this.ctx, Date.now());
         this.app.combatCtx = this.ctx;
         this._triedWrongIds.clear();
+        this._persistCurrentChapter();
         await this.app.worlds.mission.prepareSubject(this.subject, this.ctx.currentQuestion);
         this.renderMission();
       });
@@ -243,45 +383,44 @@ export class MissionController {
       const settleKey = `${this.ctx.mission.missionId}:done`;
       if (this._settledCacheKey !== settleKey) {
         this._settledCacheKey = settleKey;
-        const coreReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
-        this.app.growth.syncFromStore(this.app.store);
-        const ecoReport = this.app.economy.awardMission({
-          subject: this.subject,
-          missionId: this.ctx.mission.missionId,
-          segmentNumber: coreReport.segmentNumber || 2,
-          firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
-          totalQuestions: coreReport.answeredInBlock || 5,
-          isReplay: Boolean(coreReport.isReplayWithoutNewReward),
-        });
-        this._settledReport = { ...coreReport, eco: ecoReport };
-        this.app.refreshHud();
+        this._settleCurrentBlock(this.ctx.mission.totalSegments === 2 ? 2 : 1, true);
         this.app.sound.playVictory();
       }
       const eco = this._settledReport?.eco || {};
       const wallet = this.app.economy.getWallet();
+      const nextCh = this._chapterMeta?.nextChapter;
       const capHint = eco.capsuleGranted
         ? '🎁 集章达成，获得 1 颗新盲盒扭蛋！快去成长中心拆开吧！'
         : wallet.stampsNeededForNext > 0
           ? `今日集章 ${wallet.dailyStampCount % 2}/2 · 再完成 ${wallet.stampsNeededForNext} 项即得 1 颗盲盒！`
-          : '今日 2 颗盲盒已全部领齐，可以去装扮小屋或换装啦！';
+          : '今日 2 颗盲盒已全部领齐，可以继续闯下一章或装扮小屋啦！';
       const rewardLine = !eco.claimed
-        ? '🎊 复习通关！今天这科的首通奖励已经领过啦，越练越熟练！'
-        : `${eco.tierLabel}！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}（首答 ${this._settledReport.firstTryCorrectInBlock || 0}/${this._settledReport.answeredInBlock || 5}）`;
+        ? `🎊 ${unitTag}「${this.ctx.mission.title}」复习通关！越练越熟练！`
+        : `${eco.tierLabel}！${unitTag}通关收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}（首答 ${this._settledReport.firstTryCorrectInBlock || 0}/${this._settledReport.answeredInBlock || 5}）`;
       this.panel.innerHTML = `
         <div class="mission-head">
-          <span class="mission-badge">🏆 ${meta.displayName} · ${meta.worldName} 通关大捷！</span>
-          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          <span class="mission-badge">🏆 ${meta.displayName} · ${unitTag} 通关大捷！</span>
+          <div class="btn-row">
+            ${chapterToggleBtn}
+            <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+          </div>
         </div>
+        ${drawerHtml}
         <div class="mission-prompt">${rewardLine}</div>
         <div class="mission-feedback">
           <span>${capHint}</span>
           <div class="btn-row">
-            ${eco.capsuleGranted ? `<button class="action-btn orange-mega" id="m-go-box" style="min-height:46px;font-size:16px;padding:8px 18px;">🎁 去拆盲盒</button>` : ''}
+            ${nextCh ? `<button class="action-btn orange-mega" id="m-go-next-ch" style="min-height:46px;font-size:16px;padding:8px 18px;">➡️ 挑战下一章：${nextCh.unitTag} · ${nextCh.title}</button>` : ''}
+            ${eco.capsuleGranted ? `<button class="action-btn gold" id="m-go-box">🎁 去拆盲盒</button>` : ''}
             <button class="action-btn gold" id="m-go-house">🏠 装扮小屋</button>
-            <button class="action-btn" id="m-go-island">🏝️ 回生态岛</button>
+            <button class="action-btn secondary" id="m-go-island">🏝️ 回生态岛</button>
           </div>
         </div>
       `;
+      this._bindChapterDrawer();
+      this.panel.querySelector('#m-go-next-ch')?.addEventListener('click', async () => {
+        if (nextCh) await this.openSubject(this.subject, { missionId: nextCh.missionId });
+      });
       this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.app.switchView('island'));
       this.panel.querySelector('#m-go-island')?.addEventListener('click', () => this.app.switchView('island'));
       this.panel.querySelector('#m-go-house')?.addEventListener('click', () => this.app.switchView('house'));
@@ -337,16 +476,20 @@ export class MissionController {
     this.panel.innerHTML = `
       <div class="mission-head">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="mission-badge">${gradeTag}·${meta.displayName} · 第 ${qNum}/${total} 题</span>
+          <span class="mission-badge">${gradeTag}·${meta.displayName} · ${unitTag} · 第 ${qNum}/${total} 题</span>
           <span class="mission-badge" style="background:#ffe7d6;color:#b84300;">🔥 连击 ${this.ctx.streak || 0}</span>
           ${this._sessionWrongCount > 0 ? `<span class="mission-badge" style="background:#ffe5e2;color:#b42318;">📕 本关错 ${this._sessionWrongCount}</span>` : ''}
           ${toolsHtml}
         </div>
-        <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+        <div class="btn-row">
+          ${chapterToggleBtn}
+          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+        </div>
       </div>
+      ${drawerHtml}
       <div class="step-progress-row">
         <div class="step-dots">${stepDotsHtml}</div>
-        <span class="step-summary">课题：${this.ctx.mission.title || meta.displayName}${firstTryCount > 0 ? ` · 首答对 ${firstTryCount}` : ''}</span>
+        <span class="step-summary">${this.ctx.mission.fullUnitLabel || unitTag} · ${this.ctx.mission.title || meta.displayName}${firstTryCount > 0 ? ` · 首答对 ${firstTryCount}` : ''}</span>
       </div>
       <div class="mission-prompt">${q ? q.prompt : ''}</div>
       ${
@@ -387,6 +530,7 @@ export class MissionController {
       }
     `;
 
+    this._bindChapterDrawer();
     this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.saveAndReturn());
     this._bindSubjectToolbar(q);
 
@@ -400,7 +544,7 @@ export class MissionController {
         if (nextCtx.lastAttempt && q) {
           this.app.store.recordAttempt(this.subject, nextCtx.lastAttempt, q);
         }
-        this.app.store.saveAndExit(this.subject, nextCtx.snapshot);
+        this._persistCurrentChapter();
 
         if (nextCtx.phase === 'HIT_SUCCESS') {
           const isFirst = this._triedWrongIds.size === 0;
@@ -443,7 +587,7 @@ export class MissionController {
       this.ctx = core.acknowledgeHitAndAdvance(this.ctx, Date.now());
       this.app.combatCtx = this.ctx;
       this._triedWrongIds.clear();
-      this.app.store.saveAndExit(this.subject, this.ctx.snapshot);
+      this._persistCurrentChapter();
       if (this.ctx.phase === 'AIMING' && (this.subject === 'math' || this.subject === 'science')) {
         await this.app.worlds.mission.prepareSubject(this.subject, this.ctx.currentQuestion);
       }
@@ -518,47 +662,38 @@ export class MissionController {
   }
 
   saveAndReturn() {
-    // If exiting a replay of an already-completed subject, ALWAYS restore the completed snapshot so 5/5 never regresses to 0/5!
-    if (this._completedBackupSnapshot && this.subject && this.subject !== 'pinyin') {
-      const finishedReplay = Boolean(this.ctx?.snapshot?.isFinished);
-      if (!finishedReplay) {
-        this.app.store.saveAndExit(this.subject, this._completedBackupSnapshot);
-      }
+    // Exiting a completed-chapter prompt or replay NEVER erases chapter completion!
+    if ((this._isCompletedPrompt || this._isReplay) && this.subject && this.subject !== 'pinyin') {
       this._completedBackupSnapshot = null;
       this._isCompletedPrompt = false;
+      this._isReplay = false;
       this.app.refreshHud();
       this.app.switchView('island');
-      this.app.showToast('✅ 已保留今日通关记录！', 1800);
+      this.app.showToast('✅ 已保留本章通关记录！', 1800);
       return;
     }
 
     let savedDone = 0;
     let savedTotal = 5;
     let isFinished = false;
+    let unitTag = '';
     if (this.ctx && this.subject && this.subject !== 'pinyin') {
+      unitTag = this.ctx.mission?.unitTag || '';
       // If child clicks Exit right while HIT_SUCCESS is showing, auto-advance first so the answered question is cleanly banked!
       if (this.ctx.phase === 'HIT_SUCCESS') {
         this.ctx = core.acknowledgeHitAndAdvance(this.ctx, Date.now());
         this.app.combatCtx = this.ctx;
         if (this.ctx.phase === 'SETTLEMENT' || this.ctx.phase === 'SEGMENT_CHECKPOINT') {
-          const segNo = this.ctx.phase === 'SEGMENT_CHECKPOINT' ? 1 : 2;
-          const settleKey = `${this.ctx.mission.missionId}:${this.ctx.phase === 'SETTLEMENT' ? 'done' : `seg:${this.ctx.snapshot.currentQuestionIndex}`}`;
+          const isFinal = this.ctx.phase === 'SETTLEMENT';
+          const segNo = this.ctx.phase === 'SEGMENT_CHECKPOINT' ? 1 : (this.ctx.mission.totalSegments === 2 ? 2 : 1);
+          const settleKey = `${this.ctx.mission.missionId}:${isFinal ? 'done' : `seg:${this.ctx.snapshot.currentQuestionIndex}`}`;
           if (this._settledCacheKey !== settleKey) {
             this._settledCacheKey = settleKey;
-            const coreReport = this.app.store.settleSegmentOrMission(this.subject, this.ctx.snapshot, this.ctx.mission);
-            this.app.growth.syncFromStore(this.app.store);
-            this.app.economy.awardMission({
-              subject: this.subject,
-              missionId: this.ctx.mission.missionId,
-              segmentNumber: coreReport.segmentNumber || segNo,
-              firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
-              totalQuestions: coreReport.answeredInBlock || 5,
-              isReplay: Boolean(coreReport.isReplayWithoutNewReward),
-            });
+            this._settleCurrentBlock(segNo, isFinal);
           }
         }
       }
-      this.app.store.saveAndExit(this.subject, this.ctx.snapshot);
+      this._persistCurrentChapter();
       savedDone = (this.ctx.snapshot.answeredQuestionIds || []).length;
       savedTotal = this.ctx.mission?.questions?.length || 5;
       isFinished = Boolean(this.ctx.snapshot.isFinished);
@@ -567,9 +702,9 @@ export class MissionController {
     this.app.refreshHud();
     this.app.switchView('island');
     if (isFinished) {
-      this.app.showToast(`🏆 本关 ${savedTotal}/${savedTotal} 题已完成并保存！`, 2200);
+      this.app.showToast(`🏆 ${unitTag} ${savedTotal}/${savedTotal} 题已完成并保存，下次进入自动开启下一章！`, 2400);
     } else if (savedDone > 0) {
-      this.app.showToast(`💾 已保存进度（${savedDone}/${savedTotal} 题），随时回来接着闯关！`, 2200);
+      this.app.showToast(`💾 已保存${unitTag}进度（${savedDone}/${savedTotal} 题），随时回来接着闯关！`, 2200);
     }
   }
 

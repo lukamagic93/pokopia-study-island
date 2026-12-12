@@ -554,9 +554,10 @@ export class ModalsController {
     const { unresolved, resolved, countsBySubject, enabledSubjects } = mistakeSummary;
 
     // Active in-place single-question mistake drill!
+    const activeGrade = this.app.getActiveGrade?.() || 'grade2';
     if (this._activeMistake) {
       const m = this._activeMistake;
-      const q = content.getQuestionById(m.subject, m.questionId);
+      const q = this.app.chapters?.resolveQuestion(activeGrade, m.subject, m.questionId) || content.getQuestionById(m.subject, m.questionId);
       const sm = constants.SUBJECT_META[m.subject];
       if (!q) {
         this._activeMistake = null;
@@ -665,10 +666,8 @@ export class ModalsController {
     }
 
     const studyStats = this.app.economy.getTodayStudyStats();
-    const cards = this.app.store.getHomeCards();
-    const cardMap = new Map(cards.map((c) => [c.subject, c]));
     const py = this.app.getActivePinyinSummary?.() || this.app.store.getPinyinSummary();
-    const pyDraft = this.app.economy.getPinyinDraft(this.app.getActiveGrade?.() || 'grade2');
+    const pyDraft = this.app.economy.getPinyinDraft(activeGrade);
     const pyDone = (py.completedDrillIds || []).length;
     const pyTotal = py.totalDrills || 8;
 
@@ -680,22 +679,38 @@ export class ModalsController {
       pinyin:  { icon: '🔥', name: '拼音' },
     };
 
-    let doneStations = 0;
+    let clearedChaptersTotal = 0;
+    let allChaptersTotal = 0;
     const subjStripHtml = enabledSubjects.map((s) => {
       const ui = SUBJ_META_UI[s] || { icon: '📘', name: s };
-      const cur = s === 'pinyin' ? pyDone : (cardMap.get(s)?.progressCurrent || 0);
-      const tot = s === 'pinyin' ? pyTotal : (cardMap.get(s)?.progressTotal || 5);
-      const done = cur >= tot;
-      if (done) doneStations += 1;
       const errCnt = countsBySubject[s] || 0;
-      const hasDraft = s === 'pinyin' && Boolean(pyDraft);
-      const progTxt = done
-        ? '✅ 已通关'
-        : hasDraft
-          ? `${cur}/${tot}组·${pyDraft.idx}/${pyDraft.total}字`
-          : `${cur}/${tot}${s === 'pinyin' ? '组' : '题'}`;
+      let done = false;
+      let inProg = false;
+      let progTxt = '';
+      if (s === 'pinyin') {
+        clearedChaptersTotal += pyDone;
+        allChaptersTotal += pyTotal;
+        done = pyDone >= pyTotal;
+        inProg = !done && (pyDone > 0 || Boolean(pyDraft));
+        progTxt = done
+          ? `✅ ${pyTotal}/${pyTotal}组`
+          : pyDraft
+            ? `${pyDone}/${pyTotal}组·${pyDraft.idx}/${pyDraft.total}字`
+            : `${pyDone}/${pyTotal}组`;
+      } else {
+        const ov = this.app.chapters.getSubjectOverview(activeGrade, s);
+        clearedChaptersTotal += ov.completedCount;
+        allChaptersTotal += ov.totalChapters;
+        done = ov.allCompleted;
+        inProg = !done && (ov.completedCount > 0 || ov.activeProgressCurrent > 0);
+        progTxt = done
+          ? `🏆 ${ov.totalChapters}/${ov.totalChapters}章`
+          : ov.activeProgressCurrent > 0
+            ? `${ov.activeChapter?.unitTag || `第${ov.activeChapterNo}章`} ${ov.activeProgressCurrent}/${ov.activeProgressTotal}`
+            : `已通${ov.completedCount}/${ov.totalChapters}章`;
+      }
       return `
-        <button class="mk-subj-pill ${done ? 'is-done' : (cur > 0 || hasDraft) ? 'is-active' : ''}" data-jump-subj="${s}" title="点击直接前往${ui.name}">
+        <button class="mk-subj-pill ${done ? 'is-done' : inProg ? 'is-active' : ''}" data-jump-subj="${s}" title="点击直接前往${ui.name}">
           <span>${ui.icon} ${ui.name}</span>
           <strong>${progTxt}</strong>
           ${errCnt > 0 ? `<small class="mk-subj-err">错${errCnt}</small>` : ''}
@@ -748,7 +763,7 @@ export class ModalsController {
                      <button class="action-btn gold" data-py-drill="${m.drillId}" data-py-item="${m.id}" style="width:100%;">🔥 立即拼读攻克 (+1🧱)</button>
                    </div>`;
                }
-               const q = content.getQuestionById(m.subject, m.questionId);
+               const q = this.app.chapters?.resolveQuestion(activeGrade, m.subject, m.questionId) || content.getQuestionById(m.subject, m.questionId);
                const ui = SUBJ_META_UI[m.subject] || { icon: '📘', name: m.subject };
                return `
                  <div class="mini-card mk-card">
@@ -783,7 +798,7 @@ export class ModalsController {
                               <small style="color:var(--ink-soft);">曾错 ${m.wrongCount || 1} 次，已独立拼对攻克！</small>
                             </div>`;
                         }
-                        const q = content.getQuestionById(m.subject, m.questionId);
+                        const q = this.app.chapters?.resolveQuestion(activeGrade, m.subject, m.questionId) || content.getQuestionById(m.subject, m.questionId);
                         const ui = SUBJ_META_UI[m.subject] || { icon: '📘', name: m.subject };
                         return `
                           <div class="mini-card mk-resolved-card">
@@ -802,8 +817,8 @@ export class ModalsController {
     body.innerHTML = `
       <div class="mk-stats-grid">
         <div class="mk-stat-box mk-stat-study">
-          <small>📊 今日学习进度</small>
-          <strong>已通关 ${doneStations}/${enabledSubjects.length} 科</strong>
+          <small>📚 课本章节进度</small>
+          <strong>已通 ${clearedChaptersTotal}/${allChaptersTotal} 章</strong>
           <span>今日共答 ${studyStats.dailyAnswered} 题（首答对 ${studyStats.dailyFirstTryCorrect} 题）</span>
         </div>
         <div class="mk-stat-box mk-stat-err">
