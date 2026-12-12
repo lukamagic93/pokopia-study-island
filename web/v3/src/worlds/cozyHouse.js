@@ -320,13 +320,13 @@ export class CozyHouseWorld {
     floorTex.wrapT = THREE.RepeatWrapping;
     floorTex.repeat.set(5, 4);
 
-    const floor = new THREE.Mesh(
+    this.floorMesh = new THREE.Mesh(
       new THREE.BoxGeometry(10.6, 0.35, 8.6),
       new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.70 })
     );
-    floor.position.set(0, -0.175, 0);
-    floor.receiveShadow = true;
-    this.group.add(floor);
+    this.floorMesh.position.set(0, -0.175, 0);
+    this.floorMesh.receiveShadow = true;
+    this.group.add(this.floorMesh);
 
     // Subtle soft grid lines on floor so kids see exact zero-clipping snap tiles!
     const gridHelper = new THREE.GridHelper(10, 10, 0xb88952, 0xcba16e);
@@ -335,25 +335,27 @@ export class CozyHouseWorld {
     gridHelper.material.transparent = true;
     this.group.add(gridHelper);
 
-    // Cream warm back & left walls (Nintendo diorama cutaway!)
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.85 });
-    const wainscotMat = new THREE.MeshStandardMaterial({ color: 0xdca974, roughness: 0.68 });
+    // Cream warm back & left walls (Nintendo diorama cutaway! Materials stored for live Wallpaper Theme swap!)
+    this.wallMat = new THREE.MeshStandardMaterial({ color: 0xfff5e4, roughness: 0.85 });
+    this.wainscotMat = new THREE.MeshStandardMaterial({ color: 0xdca974, roughness: 0.68 });
+    this._wallTexLoader = new THREE.TextureLoader();
+    this._wallTexCache = new Map();
 
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.6, 4.2, 0.3), wallMat);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(10.6, 4.2, 0.3), this.wallMat);
     backWall.position.set(0, 2.0, -4.15);
     backWall.receiveShadow = true;
     this.group.add(backWall);
 
-    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.05, 0.34), wainscotMat);
+    const backTrim = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.05, 0.34), this.wainscotMat);
     backTrim.position.set(0, 0.52, -4.13);
     this.group.add(backTrim);
 
-    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.2, 8.6), wallMat);
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.3, 4.2, 8.6), this.wallMat);
     leftWall.position.set(-5.15, 2.0, 0);
     leftWall.receiveShadow = true;
     this.group.add(leftWall);
 
-    const leftTrim = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.05, 8.6), wainscotMat);
+    const leftTrim = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.05, 8.6), this.wainscotMat);
     leftTrim.position.set(-5.13, 0.52, 0);
     this.group.add(leftTrim);
 
@@ -521,6 +523,62 @@ export class CozyHouseWorld {
         timer: Math.random() * 3,
       });
     }
+  }
+
+  /**
+   * Live-swap Cozy House wallpaper, wainscot trim, and parquet floor colors!
+   */
+  applyTheme(themeMeta) {
+    if (!themeMeta || !this.wallMat || !this.wainscotMat || !this.floorMesh) return;
+    this.wainscotMat.color.setHex(themeMeta.wainscotColor ?? 0xdca974);
+    this.wallMat.color.setHex(themeMeta.wallTint ?? 0xfff5e4);
+
+    // Rebuild parquet floor texture with matching warm palette
+    const fc = document.createElement('canvas');
+    fc.width = 512;
+    fc.height = 512;
+    const fctx = fc.getContext('2d');
+    const cA = themeMeta.floorBase || '#E8C592';
+    const cB = themeMeta.floorAlt || '#ECCB9A';
+    fctx.fillStyle = cA;
+    fctx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 8; i++) {
+      fctx.fillStyle = i % 2 === 0 ? cA : cB;
+      fctx.fillRect(0, i * 64, 512, 64);
+      fctx.strokeStyle = 'rgba(130, 96, 60, 0.22)';
+      fctx.lineWidth = 2;
+      fctx.strokeRect(0, i * 64, 512, 64);
+    }
+    const nextFloorTex = new THREE.CanvasTexture(fc);
+    nextFloorTex.colorSpace = THREE.SRGBColorSpace;
+    nextFloorTex.wrapS = THREE.RepeatWrapping;
+    nextFloorTex.wrapT = THREE.RepeatWrapping;
+    nextFloorTex.repeat.set(5, 4);
+    if (this.floorMesh.material.map) this.floorMesh.material.map.dispose();
+    this.floorMesh.material.map = nextFloorTex;
+    this.floorMesh.material.needsUpdate = true;
+
+    if (!themeMeta.wallTex) {
+      this.wallMat.map = null;
+      this.wallMat.needsUpdate = true;
+      return;
+    }
+
+    const cached = this._wallTexCache.get(themeMeta.wallTex);
+    if (cached) {
+      this.wallMat.map = cached;
+      this.wallMat.needsUpdate = true;
+      return;
+    }
+    this._wallTexLoader.load(themeMeta.wallTex, (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(3.2, 1.5);
+      this._wallTexCache.set(themeMeta.wallTex, tex);
+      this.wallMat.map = tex;
+      this.wallMat.needsUpdate = true;
+    });
   }
 
   /**

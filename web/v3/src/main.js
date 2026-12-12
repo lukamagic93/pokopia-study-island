@@ -16,6 +16,13 @@ import { PhotoDroneController } from './worlds/photoDrone.js';
 import { MissionController } from './ui/missionController.js';
 import { ModalsController } from './ui/modalsController.js';
 import { getGrade4PinyinSummary } from './content/grade4Pinyin.js';
+import {
+  EconomyV3,
+  HQ_SKIN_COIN_PRICES,
+  GEAR_COIN_PRICES,
+  FURNITURE_COIN_PRICES,
+  HOUSE_THEME_CATALOG,
+} from './engine/economyV3.js';
 
 const { core, constants } = window.BlockAgentEngine;
 const V3_EXTRA_EQUIP_KEY = 'pokopia_v3_extra_equipped_v2';
@@ -47,6 +54,7 @@ class PokopiaApp {
     this.store = core.createWorkspaceStore({ storage: this.storage });
     this.growth = core.createGrowthHub({ storage: this.storage });
     this.growth.syncFromStore(this.store);
+    this.economy = new EconomyV3(this.store, this.growth);
 
     this.sound = new PokopiaSound();
     this.sound.setMuted(Boolean(this.store.getProfile().soundMuted));
@@ -70,6 +78,8 @@ class PokopiaApp {
     this._houseResetArmed = false;
     this._houseResetTimer = null;
     this._houseDockCollapsed = false;
+    this._houseDockTab = 'furniture'; // 'furniture' | 'theme'
+    this._housePreviewTheme = null;
     this._deferredInstallPrompt = null;
     this._setupPwaInstall();
 
@@ -415,9 +425,12 @@ class PokopiaApp {
     if (emojiEl) emojiEl.textContent = activeId === 'capybara' ? '🦫' : '🦆';
     if (nameEl) nameEl.textContent = heroMeta.name;
 
-    document.getElementById('hud-stars').textContent = String(profile.stars || 0);
-    document.getElementById('hud-parts').textContent = String(profile.parts || 0);
-    document.getElementById('hud-capsules').textContent = String(archive.unopenedCapsules || 0);
+    const wallet = this.economy.getWallet();
+    document.getElementById('hud-stars').textContent = String(wallet.stars || 0);
+    document.getElementById('hud-parts').textContent = String(wallet.coins || 0);
+    document.getElementById('hud-capsules').textContent = String(wallet.capsules || 0);
+    const statsPill = document.querySelector('.pill-stats');
+    if (statsPill) statsPill.title = '⭐ 累计荣誉星光（只增不减） · 🧱 积木币（可买皮肤与小屋装扮） · 🎁 待拆盲盒';
 
     const soundBtn = document.getElementById('btn-sound');
     if (soundBtn) {
@@ -475,7 +488,7 @@ class PokopiaApp {
     const mistakeCount = enabledSubjects
       .filter((s) => s !== 'pinyin')
       .reduce((sum, s) => sum + ((this.store.getMistakes(s) || []).length), 0);
-    const badgeTotal = (archive.unopenedCapsules || 0) + mistakeCount;
+    const badgeTotal = (wallet.capsules || 0) + mistakeCount;
     const badgeEl = document.getElementById('dock-growth-badge');
     if (badgeEl) {
       badgeEl.textContent = String(badgeTotal);
@@ -621,6 +634,8 @@ class PokopiaApp {
         await w.init();
         await w.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
         w.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
+        const activeThemeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
+        w.applyTheme(activeThemeMeta);
         this.engine.worldRoot.add(w.group);
         this.worlds.house = w;
         return w;
@@ -690,7 +705,11 @@ class PokopiaApp {
       this._renderWardrobePanel();
     } else if (nextView === 'house') {
       this._houseDockCollapsed = false;
+      this._houseDockTab = 'furniture';
+      this._housePreviewTheme = null;
       this.worlds.house.activate();
+      const activeThemeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
+      this.worlds.house.applyTheme(activeThemeMeta);
       this.worlds.house.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
       this.worlds.house.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
       this._renderHouseDock();
@@ -837,7 +856,7 @@ class PokopiaApp {
     if (!panel) return;
     panel.classList.remove('hidden');
 
-    const profile = this.store.getProfile();
+    const wallet = this.economy.getWallet();
     const activeHero = this.getActiveHeroId();
     const activeSlots = this.getEffectiveSlotMap(true);
     const ownedSlots = this.getEffectiveSlotMap(false);
@@ -845,7 +864,8 @@ class PokopiaApp {
     const coreCatalog = this.store.getGearCatalog().map((g) => {
       const ov = TACTICAL_DISPLAY_OVERRIDES[g.id] || {};
       const isMilestone = Boolean(ov.milestoneLock);
-      const unlocked = isMilestone ? this.v3UnlockedIds.has(g.id) : Boolean(g.unlocked);
+      const unlocked = isMilestone ? this.v3UnlockedIds.has(g.id) : (Boolean(g.unlocked) || this.v3UnlockedIds.has(g.id));
+      const coinCost = GEAR_COIN_PRICES[g.id] ?? 12;
       return {
         ...g,
         icon: ov.icon || { head: '🛡️', eyes: '🥽', back: '🎒', blaster: '🔫' }[g.slot] || '✨',
@@ -853,15 +873,15 @@ class PokopiaApp {
         description: ov.description || g.description,
         tier: ov.tier ?? 1,
         tierLabel: ov.tierLabel || '战士装备',
-        costStars: isMilestone ? ov.reqStars : g.costStars,
-        costParts: isMilestone ? ov.reqParts : g.costParts,
+        costCoins: coinCost,
         unlocked,
-        isMilestone,
+        isMilestone: true,
         isCore: !isMilestone,
       };
     });
     const extraCatalog = V3_EXTRA_GEAR_CATALOG.map((g) => ({
       ...g,
+      costCoins: GEAR_COIN_PRICES[g.id] ?? 16,
       unlocked: g.unlockedByDefault || this.v3UnlockedIds.has(g.id),
       isMilestone: !g.unlockedByDefault,
       isCore: false,
@@ -874,9 +894,10 @@ class PokopiaApp {
       .filter((s) => s.hero === activeHero)
       .map((s) => ({
         ...s,
+        costCoins: HQ_SKIN_COIN_PRICES[s.id] ?? 30,
         unlocked: s.unlockedByDefault || this.v3UnlockedIds.has(s.id),
       }));
-    const hqById = new Map(HQ_SKIN_CATALOG.map((s) => [s.id, s]));
+    const hqById = new Map(HQ_SKIN_CATALOG.map((s) => [s.id, { ...s, costCoins: HQ_SKIN_COIN_PRICES[s.id] ?? 30 }]));
     const activeGearIdsNow = this.getEquippedGearIds(true);
     const activeHqNow = resolveHqSkin(activeHero, activeGearIdsNow);
     const isModularMode = !activeHqNow;
@@ -902,13 +923,12 @@ class PokopiaApp {
     const nextLocked = [
       ...heroHqSkins.filter((s) => !s.unlocked).map((s) => ({ ...s, isHq: true })),
       ...allGear.filter((g) => !g.unlocked),
-    ].sort((a, b) => a.tier - b.tier || a.costStars - b.costStars)[0];
+    ].sort((a, b) => a.costCoins - b.costCoins || a.tier - b.tier)[0];
     const nextPct = nextLocked
-      ? Math.min(100, Math.round((((profile.stars || 0) / Math.max(1, nextLocked.costStars)) * 0.65 + ((profile.parts || 0) / Math.max(1, nextLocked.costParts)) * 0.35) * 100))
+      ? Math.min(100, Math.round(((wallet.coins || 0) / Math.max(1, nextLocked.costCoins)) * 100))
       : 100;
-    const needS = nextLocked ? Math.max(0, nextLocked.costStars - (profile.stars || 0)) : 0;
-    const needP = nextLocked ? Math.max(0, nextLocked.costParts - (profile.parts || 0)) : 0;
-    const nextReady = nextLocked && needS === 0 && needP === 0;
+    const needC = nextLocked ? Math.max(0, nextLocked.costCoins - (wallet.coins || 0)) : 0;
+    const nextReady = Boolean(nextLocked && needC === 0);
 
     // Determine currently active squad preset highlight
     const activeIds = Object.values(activeSlots).filter(Boolean);
@@ -982,7 +1002,7 @@ class PokopiaApp {
       const isTrying = this.tryOnOverrides?.[g.slot] === g.id;
       const isOwnedEq = !isTrying && ownedSlots[g.slot] === g.id;
       const unlocked = g.unlocked;
-      const canBuy = (profile.stars || 0) >= g.costStars && (profile.parts || 0) >= g.costParts;
+      const canBuy = (wallet.coins || 0) >= g.costCoins;
       const badgeHtml = isTrying
         ? '<span class="gear-badge tryon-on">👀 试穿中</span>'
         : isOwnedEq
@@ -1000,8 +1020,8 @@ class PokopiaApp {
             ${
               unlocked
                 ? `<button class="action-btn ${isOwnedEq ? 'secondary' : ''}" data-equip="${g.id}" data-slot="${g.slot}" data-core="${g.isCore ? '1' : '0'}">${isOwnedEq ? '卸下' : '穿戴'}</button>`
-                : `<button class="action-btn ${isTrying ? 'orange-mega' : 'secondary'}" style="${isTrying ? 'font-size:13px;padding:8px 10px;' : 'padding:8px 10px;font-size:14px;'}" data-tryon="${g.id}" data-slot="${g.slot}">${isTrying ? '✖️ 取消试穿' : '👀 试穿'}</button>
-                   <button class="action-btn gold" style="padding:8px 10px;font-size:14px;" data-unlock="${g.id}" data-milestone="${g.isMilestone ? '1' : '0'}" ${canBuy ? '' : 'disabled'} title="${canBuy ? '积分已达标，点击立即解锁！' : `需累计 ⭐${g.costStars} 🧱${g.costParts}`}">${canBuy ? (g.isMilestone ? '🎁 领取' : '🔓 兑换') : '🔒'} ⭐${g.costStars}🧱${g.costParts}</button>`
+                : `<button class="action-btn ${isTrying ? 'orange-mega' : 'secondary'}" style="${isTrying ? 'font-size:13px;padding:8px 10px;' : 'padding:8px 10px;font-size:14px;'}" data-tryon="${g.id}" data-slot="${g.slot}">${isTrying ? '✖️ 取消' : '👀 试穿'}</button>
+                   <button class="action-btn gold" style="padding:8px 10px;font-size:14px;" data-unlock="${g.id}" ${canBuy ? '' : 'disabled'} title="${canBuy ? `消耗 🧱${g.costCoins} 积木币永久解锁` : `还差 🧱${g.costCoins - (wallet.coins || 0)} 积木币`}">${canBuy ? '🔓 兑换' : '🔒'} 🧱${g.costCoins}</button>`
             }
           </div>
         </div>
@@ -1048,12 +1068,12 @@ class PokopiaApp {
         ${
           nextLocked
             ? `<div style="font-size:13px;font-weight:900;color:#6e3600;">
-                 🎯 下一个目标：${nextLocked.icon} ${nextLocked.name}（需 ⭐${nextLocked.costStars} 🧱${nextLocked.costParts}）
+                 🎯 下一个目标：${nextLocked.icon} ${nextLocked.name}（需 🧱${nextLocked.costCoins} 积木币）
                </div>
                <div class="prog-track"><div class="prog-fill" style="width:${nextPct}%;"></div></div>
                <div class="prog-foot">
-                 <span>${nextReady ? '🎉 星光已够，点右侧直接解锁！' : `还差 ⭐${needS} 🧱${needP}`}</span>
-                 <button class="action-btn ${nextReady ? 'gold' : ''}" id="wb-go-earn" style="min-height:34px;padding:4px 12px;font-size:13px;">${nextReady ? '🎁 立刻解锁' : '🚀 去闯关攒星'}</button>
+                 <span>${nextReady ? '🎉 积木币已够，点右侧直接兑换！' : `现有 🧱${wallet.coins} · 还差 🧱${needC}`}</span>
+                 <button class="action-btn ${nextReady ? 'gold' : ''}" id="wb-go-earn" style="min-height:34px;padding:4px 12px;font-size:13px;">${nextReady ? '🔓 立刻兑换' : '🚀 去闯关赚币'}</button>
                </div>`
             : `<div style="font-size:13px;font-weight:900;color:#146c43;">🏆 太棒啦！全部造型与装备都已经集齐解锁！</div>`
         }
@@ -1085,7 +1105,7 @@ class PokopiaApp {
                    .map((s) => {
                      const isTrying = this.tryOnOverrides?.skin === s.id;
                      const isWearing = !isTrying && activeHqNow?.id === s.id;
-                     const canUnlock = (profile.stars || 0) >= s.costStars && (profile.parts || 0) >= s.costParts;
+                     const canUnlock = (wallet.coins || 0) >= s.costCoins;
                      const badge = isTrying
                        ? '<span class="gear-badge tryon-on">👀 试穿中</span>'
                        : isWearing
@@ -1102,7 +1122,7 @@ class PokopiaApp {
                              s.unlocked
                                ? `<button class="action-btn ${isWearing ? 'secondary' : ''}" data-hq-equip="${s.id}" ${isWearing ? 'disabled' : ''}>${isWearing ? '已穿戴' : '穿戴'}</button>`
                                : `<button class="action-btn ${isTrying ? 'orange-mega' : 'secondary'}" style="padding:8px 10px;font-size:13px;" data-hq-tryon="${s.id}">${isTrying ? '✖️ 取消' : '👀 试穿'}</button>
-                                  <button class="action-btn gold" style="padding:8px 10px;font-size:13px;" data-hq-unlock="${s.id}" ${canUnlock ? '' : 'disabled'}>${canUnlock ? '🎁 解锁' : '🔒'} ⭐${s.costStars}🧱${s.costParts}</button>`
+                                  <button class="action-btn gold" style="padding:8px 10px;font-size:13px;" data-hq-unlock="${s.id}" ${canUnlock ? '' : 'disabled'}>${canUnlock ? '🔓 兑换' : '🔒'} 🧱${s.costCoins}</button>`
                            }
                          </div>
                        </div>`;
@@ -1134,7 +1154,7 @@ class PokopiaApp {
                  lockedGear.length > 0
                    ? `<div class="gear-group-head locked">
                         <span>🔒 更多配件（可先免费试穿）</span>
-                        <span>现有 ⭐${profile.stars} 🧱${profile.parts}</span>
+                        <span>现有 🧱${wallet.coins} 积木币</span>
                       </div>
                       <div class="gear-list">${lockedGear.map(renderGearCard).join('')}</div>`
                    : ''
@@ -1201,9 +1221,10 @@ class PokopiaApp {
         const sid = b.dataset.hqUnlock;
         const s = hqById.get(sid);
         if (!s) return;
-        if ((profile.stars || 0) < s.costStars || (profile.parts || 0) < s.costParts) {
+        const pay = this.economy.spendCoins(s.costCoins);
+        if (!pay.ok) {
           this.sound.playSoftHint();
-          this.showToast(`⭐ 需要累计 ⭐${s.costStars} 🧱${s.costParts} 才能解锁「${s.name}」哦！`);
+          this.showToast(`🧱 还差 ${pay.needed} 枚积木币才能兑换「${s.name}」哦！`);
           return;
         }
         this.v3UnlockedIds.add(sid);
@@ -1215,7 +1236,7 @@ class PokopiaApp {
         this.sound.playSuccess();
         this.refreshHud();
         this._renderWardrobePanel();
-        this.showCheerBanner(`🎉 恭喜解锁 2K 高精盲盒：${s.icon} ${s.name}！`);
+        this.showCheerBanner(`🎉 消耗 🧱${s.costCoins} 兑换整套造型：${s.icon} ${s.name}！`);
       });
     });
     panel.querySelector('#wb-cancel-all-tryon')?.addEventListener('click', async () => {
@@ -1342,41 +1363,25 @@ class PokopiaApp {
     panel.querySelectorAll('[data-unlock]').forEach((b) => {
       b.addEventListener('click', async () => {
         const gid = b.dataset.unlock;
-        const isMilestone = b.dataset.milestone === '1';
         const item = byId.get(gid);
         if (!item) return;
-
-        if (isMilestone) {
-          if ((profile.stars || 0) < item.costStars || (profile.parts || 0) < item.costParts) {
-            this.sound.playSoftHint();
-            this.showToast(`⭐ 需要累计 ⭐${item.costStars} 🧱${item.costParts} 才能解锁「${item.name}」哦！`);
-            return;
-          }
-          this.v3UnlockedIds.add(gid);
-          this._saveV3Unlocks();
-          this.v3ExtraSlots[item.slot] = gid;
-          delete this.tryOnOverrides[item.slot];
-          this._saveExtraSlots();
-          await this._syncAllHeroGear();
-          this.sound.playSuccess();
-          this.refreshHud();
-          this._renderWardrobePanel();
-          this.showCheerBanner(`🎉 恭喜解锁战士装备：${item.icon} ${item.name}！`);
+        const pay = this.economy.spendCoins(item.costCoins);
+        if (!pay.ok) {
+          this.sound.playSoftHint();
+          this.showToast(`🧱 还差 ${pay.needed} 枚积木币才能兑换「${item.name}」哦！`);
           return;
         }
-
-        const res = this.store.unlockGear(gid);
-        if (res.ok) {
-          this.store.equipGear(gid);
-          delete this.v3ExtraSlots[item.slot];
-          delete this.tryOnOverrides[item.slot];
-          this._saveExtraSlots();
-          await this._syncAllHeroGear();
-          this.sound.playSuccess();
-          this.refreshHud();
-          this._renderWardrobePanel();
-          this.showCheerBanner(`🎉 成功兑换并穿戴：${item.icon} ${item.name}！`);
-        }
+        this.v3UnlockedIds.add(gid);
+        this._saveV3Unlocks();
+        this.v3ExtraSlots.skin = 'mode_modular_casual';
+        this.v3ExtraSlots[item.slot] = gid;
+        delete this.tryOnOverrides[item.slot];
+        this._saveExtraSlots();
+        await this._syncAllHeroGear();
+        this.sound.playSuccess();
+        this.refreshHud();
+        this._renderWardrobePanel();
+        this.showCheerBanner(`🎉 消耗 🧱${item.costCoins} 兑换配件：${item.icon} ${item.name}！`);
       });
     });
   }
@@ -1440,7 +1445,8 @@ class PokopiaApp {
     const canUndo = this.worlds.house.canUndo();
     const selMeta = FURNITURE_CATALOG.find((f) => f.id === sel);
     const pickedMeta = picked ? FURNITURE_CATALOG.find((f) => f.id === picked.id) : null;
-    const profile = this.store.getProfile();
+    const wallet = this.economy.getWallet();
+    const dockTab = this._houseDockTab || 'furniture';
 
     // Auto-show compact action controls if user selected an item or entered edit mode
     const isCollapsed = this._houseDockCollapsed && mode === 'browse' && !pickedMeta;
@@ -1452,7 +1458,7 @@ class PokopiaApp {
           <span class="house-mini-hint">🏠 温馨小屋 · 单指拖动旋转 / 双指缩放平移</span>
           <div class="btn-row" style="gap:6px;">
             <button class="action-btn secondary hs-compact-btn" id="hs-reset-cam">🎯 复位视角</button>
-            <button class="action-btn gold hs-compact-btn" id="hs-toggle-dock">🔼 展开家具</button>
+            <button class="action-btn gold hs-compact-btn" id="hs-toggle-dock">🔼 展开装扮</button>
             <button class="action-btn hs-compact-btn" id="hs-back">🏝️ 回生态岛</button>
           </div>
         </div>
@@ -1471,58 +1477,154 @@ class PokopiaApp {
     }
 
     const modeHint =
-      mode === 'move' && selMeta
-        ? `✋ 移动「${selMeta.name}」· 点空地板放下`
-        : mode === 'place' && selMeta
-          ? `➕ 摆放「${selMeta.name}」· 点空地板放下，点「取消摆放」或再点图标退出`
-          : mode === 'remove'
-            ? '🧹 收纳模式 · 点房间家具即可收起'
-            : pickedMeta
-              ? `🪑 已选中「${pickedMeta.name}」`
-              : '拖动可旋转视野 · 点家具调整 · 点下方图标摆放';
+      dockTab === 'theme'
+        ? (this._housePreviewTheme ? `👀 正在试看「${this._housePreviewTheme.name}」· 点下方兑换即可永久装上` : `🎨 主题壁纸地板商店（现有 🧱${wallet.coins} 积木币）`)
+        : mode === 'move' && selMeta
+          ? `✋ 移动「${selMeta.name}」· 点空地板放下`
+          : mode === 'place' && selMeta
+            ? `➕ 摆放「${selMeta.name}」· 点空地板放下，点「取消摆放」或再点图标退出`
+            : mode === 'remove'
+              ? '🧹 收纳模式 · 点房间家具即可收起'
+              : pickedMeta
+                ? `🪑 已选中「${pickedMeta.name}」`
+                : '拖动可旋转视野 · 点家具调整 · 点下方图标摆放';
 
     panel.innerHTML = `
       <div class="house-head-row">
-        <strong class="house-head-title">🏠 ${modeHint}</strong>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="chip-btn hs-compact-btn ${dockTab === 'furniture' ? 'active' : ''}" data-hs-tab="furniture" style="flex:0 0 auto;min-width:auto;">🪑 家具</button>
+          <button class="chip-btn hs-compact-btn ${dockTab === 'theme' ? 'active' : ''}" data-hs-tab="theme" style="flex:0 0 auto;min-width:auto;">🎨 壁纸地板</button>
+          <strong class="house-head-title">${modeHint}</strong>
+        </div>
         <div class="btn-row" style="gap:6px;">
           ${
-            pickedMeta && mode === 'browse'
+            dockTab === 'furniture' && pickedMeta && mode === 'browse'
               ? `<button class="action-btn hs-compact-btn" id="hs-move-picked">✋ 移动</button>
                  <button class="action-btn gold hs-compact-btn" id="hs-rot-picked">🔄 旋转</button>
                  <button class="action-btn orange-mega hs-compact-btn" id="hs-del-picked">🧹 收起</button>
                  <button class="action-btn secondary hs-compact-btn" id="hs-cancel">✖️ 取消选中</button>`
               : ''
           }
-          ${mode !== 'browse' ? `<button class="action-btn orange-mega hs-compact-btn" id="hs-cancel">✖️ 取消${mode === 'remove' ? '收纳' : mode === 'move' ? '移动' : '摆放'}</button>` : ''}
-          ${mode === 'place' || mode === 'move' ? `<button class="action-btn gold hs-compact-btn" id="hs-rot">🔄 旋转 (${this.worlds.house.placeRot * 90}°)</button>` : ''}
-          ${!pickedMeta ? `<button class="chip-btn hs-compact-btn ${mode === 'remove' ? 'active' : ''}" id="hs-mode-remove" style="flex:0 0 auto;min-width:auto;">🧹 收纳</button>` : ''}
-          <button class="action-btn secondary hs-compact-btn" id="hs-undo" ${canUndo ? '' : 'disabled'}>↩️ 撤销</button>
-          <button class="action-btn hs-compact-btn ${this._houseResetArmed ? 'danger-confirm' : 'ghost-danger'}" id="hs-reset">${this._houseResetArmed ? '⚠️ 再点一次确认重置' : '恢复默认'}</button>
+          ${dockTab === 'furniture' && mode !== 'browse' ? `<button class="action-btn orange-mega hs-compact-btn" id="hs-cancel">✖️ 取消${mode === 'remove' ? '收纳' : mode === 'move' ? '移动' : '摆放'}</button>` : ''}
+          ${dockTab === 'furniture' && (mode === 'place' || mode === 'move') ? `<button class="action-btn gold hs-compact-btn" id="hs-rot">🔄 旋转 (${this.worlds.house.placeRot * 90}°)</button>` : ''}
+          ${dockTab === 'furniture' && !pickedMeta ? `<button class="chip-btn hs-compact-btn ${mode === 'remove' ? 'active' : ''}" id="hs-mode-remove" style="flex:0 0 auto;min-width:auto;">🧹 收纳</button>` : ''}
+          ${dockTab === 'furniture' ? `<button class="action-btn secondary hs-compact-btn" id="hs-undo" ${canUndo ? '' : 'disabled'}>↩️ 撤销</button>` : ''}
+          ${dockTab === 'furniture' ? `<button class="action-btn hs-compact-btn ${this._houseResetArmed ? 'danger-confirm' : 'ghost-danger'}" id="hs-reset">${this._houseResetArmed ? '⚠️ 再点一次确认重置' : '恢复默认'}</button>` : ''}
           <button class="action-btn secondary hs-compact-btn" id="hs-reset-cam" title="回到默认最佳俯视视角">🎯 复位</button>
           ${mode === 'browse' && !pickedMeta ? `<button class="action-btn secondary hs-compact-btn" id="hs-toggle-dock" title="收起底部栏看全屏小屋">🔽 收起</button>` : ''}
           <button class="action-btn hs-compact-btn" id="hs-back">🏝️ 回生态岛</button>
         </div>
       </div>
-      <div class="furn-strip">
-        ${FURNITURE_CATALOG.map((f) => {
-          const unlocked = this.worlds.house.isFurnitureUnlocked(f.id);
-          const reqStars = (f.cost || 1) * 2;
-          const canUnlock = !unlocked && (profile.stars || 0) >= reqStars;
-          return `
-            <button class="furn-item ${f.id === sel && mode === 'place' ? 'selected' : ''} ${canUnlock ? 'can-unlock' : ''}" data-fid="${f.id}" data-locked="${unlocked ? '0' : '1'}" data-req="${reqStars}">
-              <div class="furn-icon">${f.icon}</div>
-              <div>${f.name}</div>
-              ${
-                unlocked
-                  ? ''
-                  : canUnlock
-                    ? `<small style="color:#146c43;font-weight:900;">✨ 点此解锁</small>`
-                    : `<small style="color:#b85d00;font-weight:900;">🔒 需⭐${reqStars}</small>`
-              }
-            </button>`;
-        }).join('')}
-      </div>
+      ${
+        dockTab === 'theme'
+          ? `<div class="furn-strip">
+               ${HOUSE_THEME_CATALOG.map((t) => {
+                 const unlocked = this.economy.isThemeUnlocked(t.id);
+                 const isActive = !this._housePreviewTheme && wallet.activeTheme === t.id;
+                 const isPreview = this._housePreviewTheme?.id === t.id;
+                 const canBuy = (wallet.coins || 0) >= t.costCoins;
+                 return `
+                   <div class="theme-card ${isActive ? 'active' : isPreview ? 'previewing' : ''}">
+                     <div class="theme-swatch" data-theme-pick="${t.id}" style="${t.wallTex ? `background-image:url('${t.wallTex}')` : `background:${t.floorBase}`}">
+                       <span class="theme-badge">${isActive ? '✅ 使用中' : isPreview ? '👀 试看' : unlocked ? '已拥有' : `🧱${t.costCoins}`}</span>
+                     </div>
+                     <div class="theme-meta">
+                       <strong style="font-size:12.5px;">${t.icon} ${t.name}</strong>
+                       ${
+                         unlocked
+                           ? `<button class="action-btn hs-compact-btn ${isActive ? 'secondary' : ''}" data-theme-use="${t.id}" ${isActive ? 'disabled' : ''}>${isActive ? '已换上' : '换上'}</button>`
+                           : `<div style="display:flex;gap:4px;">
+                                <button class="action-btn secondary hs-compact-btn" data-theme-preview="${t.id}">${isPreview ? '还原' : '试看'}</button>
+                                <button class="action-btn gold hs-compact-btn" data-theme-buy="${t.id}" ${canBuy ? '' : 'disabled'}>${canBuy ? '🔓 买' : '🔒'} 🧱${t.costCoins}</button>
+                              </div>`
+                       }
+                     </div>
+                   </div>`;
+               }).join('')}
+             </div>`
+          : `<div class="furn-strip">
+               ${FURNITURE_CATALOG.map((f) => {
+                 const unlocked = this.worlds.house.isFurnitureUnlocked(f.id);
+                 const reqCoins = FURNITURE_COIN_PRICES[f.id] ?? (f.cost || 1) * 6;
+                 const canUnlock = !unlocked && (wallet.coins || 0) >= reqCoins;
+                 return `
+                   <button class="furn-item ${f.id === sel && mode === 'place' ? 'selected' : ''} ${canUnlock ? 'can-unlock' : ''}" data-fid="${f.id}" data-locked="${unlocked ? '0' : '1'}" data-req="${reqCoins}">
+                     <div class="furn-icon">${f.icon}</div>
+                     <div>${f.name}</div>
+                     ${
+                       unlocked
+                         ? ''
+                         : canUnlock
+                           ? `<small style="color:#146c43;font-weight:900;">🔓 🧱${reqCoins}兑换</small>`
+                           : `<small style="color:#b85d00;font-weight:900;">🔒 需🧱${reqCoins}</small>`
+                     }
+                   </button>`;
+               }).join('')}
+             </div>`
+      }
     `;
+
+    panel.querySelectorAll('[data-hs-tab]').forEach((b) => {
+      b.addEventListener('click', () => {
+        this._houseDockTab = b.dataset.hsTab;
+        if (this._houseDockTab !== 'theme' && this._housePreviewTheme) {
+          this._housePreviewTheme = null;
+          const activeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
+          this.worlds.house.applyTheme(activeMeta);
+        }
+        this.sound.playPop();
+        this._renderHouseDock();
+      });
+    });
+    panel.querySelectorAll('[data-theme-use], [data-theme-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tid = b.dataset.themeUse || b.dataset.themePick;
+        const meta = HOUSE_THEME_CATALOG.find((t) => t.id === tid);
+        if (!meta) return;
+        if (this.economy.isThemeUnlocked(tid)) {
+          this._housePreviewTheme = null;
+          this.economy.unlockAndApplyTheme(tid);
+          this.worlds.house.applyTheme(meta);
+          this.sound.playSuccess();
+          this.showToast(`🎨 已换上「${meta.name}」主题壁纸！`);
+        } else {
+          this._housePreviewTheme = this._housePreviewTheme?.id === tid ? null : meta;
+          const target = this._housePreviewTheme || HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
+          this.worlds.house.applyTheme(target);
+          this.sound.playPop();
+        }
+        this._renderHouseDock();
+      });
+    });
+    panel.querySelectorAll('[data-theme-preview]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tid = b.dataset.themePreview;
+        const meta = HOUSE_THEME_CATALOG.find((t) => t.id === tid);
+        if (!meta) return;
+        this._housePreviewTheme = this._housePreviewTheme?.id === tid ? null : meta;
+        const target = this._housePreviewTheme || HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
+        this.worlds.house.applyTheme(target);
+        this.sound.playPop();
+        this._renderHouseDock();
+      });
+    });
+    panel.querySelectorAll('[data-theme-buy]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const tid = b.dataset.themeBuy;
+        const res = this.economy.unlockAndApplyTheme(tid);
+        if (!res.ok) {
+          this.sound.playSoftHint();
+          this.showToast(`🧱 还差 ${res.needed || 1} 枚积木币就能买下这套主题壁纸哦！`);
+          return;
+        }
+        this._housePreviewTheme = null;
+        this.worlds.house.applyTheme(res.theme);
+        this.sound.playVictory();
+        this.refreshHud();
+        this.showCheerBanner(`🎉 已买下并装上「${res.theme.name}」！`);
+        this._renderHouseDock();
+      });
+    });
 
     panel.querySelector('#hs-reset-cam')?.addEventListener('click', () => {
       this.sound.playPop();
@@ -1592,14 +1694,16 @@ class PokopiaApp {
       b.addEventListener('click', () => {
         const fid = b.dataset.fid;
         if (b.dataset.locked === '1') {
-          const need = Number(b.dataset.req || 4);
-          if ((profile.stars || 0) >= need) {
+          const need = Number(b.dataset.req || 12);
+          const pay = this.economy.spendCoins(need);
+          if (pay.ok) {
             this.worlds.house.unlockFurniture(fid);
             this.worlds.house.selectFurniture(fid);
-            this.showCheerBanner('🎉 解锁新精致家具！点空地板即可摆放~');
+            this.refreshHud();
+            this.showCheerBanner(`🎉 消耗 🧱${need} 解锁新家具！点空地板即可摆放~`);
           } else {
             this.sound.playSoftHint();
-            this.showToast(`⭐ 累计达到 ${need} 颗星光就能免费解锁这件精致家具哦！`);
+            this.showToast(`🧱 还差 ${pay.needed} 枚积木币就能兑换这件精致家具哦！`);
           }
           this._renderHouseDock();
           return;

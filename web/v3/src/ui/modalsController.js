@@ -6,18 +6,29 @@
  * - Gentle 20-Minute Eye-Rest Countdown Card
  */
 
+import { PARENT_DIFFICULTY_MODES } from '../engine/economyV3.js';
+
 const { constants, content } = window.BlockAgentEngine;
 
-// V3 Pokopia Island themed figurine display mapping (aligned with real growthHub BLIND_BOX_COLLECTION IDs!)
+// V3 Pokopia Island themed figurine display mapping (aligned with real growthHub BLIND_BOX_COLLECTION IDs + Pop-Mart art!)
 const V3_BOX_THEME = {
-  box_duck_hero:       { icon: '🦆', alias: '反差萌战术小黄鸭' },
-  box_capy_orange:     { icon: '🦫', alias: '顶橘子卡皮巴拉' },
-  box_penguin_scout:   { icon: '🐧', alias: '企鹅领航员' },
-  box_pigeon_post:     { icon: '🕊️', alias: '信鸽小邮差' },
-  box_golden_question: { icon: '🌸', alias: '黄金问号软陶砖' },
-  box_emerald_pipe:    { icon: '🗼', alias: '抹茶翠绿大水管' },
-  box_sparkle_chest:   { icon: '📦', alias: '星光橡木宝箱' },
-  box_jelly_slime:     { icon: '✨', alias: '果冻护盾小怪' },
+  box_duck_hero:       { icon: '🦆', alias: '反差萌战术小黄鸭', img: '../assets/v3/ui/box_duck_hero.jpg' },
+  box_capy_orange:     { icon: '🦫', alias: '顶橘子卡皮巴拉',   img: '../assets/v3/ui/box_capy_orange.jpg' },
+  box_penguin_scout:   { icon: '🐧', alias: '企鹅领航员',       img: '../assets/v3/ui/box_penguin_scout.jpg' },
+  box_pigeon_post:     { icon: '🕊️', alias: '信鸽小邮差',       img: '../assets/v3/ui/box_pigeon_post.jpg' },
+  box_golden_question: { icon: '🌸', alias: '黄金问号软陶砖',   img: '../assets/v3/ui/box_golden_question.jpg' },
+  box_emerald_pipe:    { icon: '🗼', alias: '抹茶翠绿大水管',   img: '../assets/v3/ui/box_emerald_pipe.jpg' },
+  box_sparkle_chest:   { icon: '📦', alias: '星光橡木宝箱',     img: '../assets/v3/ui/box_sparkle_chest.jpg' },
+  box_jelly_slime:     { icon: '✨', alias: '果冻护盾小怪',     img: '../assets/v3/ui/box_jelly_slime.jpg' },
+};
+
+const BADGE_SVG_MAP = {
+  badge_first_mission:      '../assets/v3/ui/badge_first_mission.svg',
+  badge_streak_3:           '../assets/v3/ui/badge_streak_3.svg',
+  badge_star_30:            '../assets/v3/ui/badge_star_30.svg',
+  badge_all_subjects:       '../assets/v3/ui/badge_all_subjects.svg',
+  badge_pinyin_forge:       '../assets/v3/ui/badge_pinyin_forge.svg',
+  badge_blindbox_collector: '../assets/v3/ui/badge_blindbox_collector.svg',
 };
 
 export class ModalsController {
@@ -66,9 +77,9 @@ export class ModalsController {
     else {
       // Smart default tab: if unopened capsules == 0 and there are due mistakes, land directly on Mistakes!
       this.app.growth.syncFromStore(this.app.store);
-      const archive = this.app.growth.getGrowthArchive();
+      const wallet = this.app.economy.getWallet();
       const mistakes = this._collectSortedMistakes();
-      const smartTab = (archive.unopenedCapsules || 0) > 0 ? 'archive' : mistakes.length > 0 ? 'mistakes' : 'archive';
+      const smartTab = (wallet.capsules || 0) > 0 ? 'archive' : mistakes.length > 0 ? 'mistakes' : 'archive';
       this._renderHub(smartTab);
     }
   }
@@ -123,6 +134,7 @@ export class ModalsController {
     this.app.growth.syncFromStore(this.app.store);
     const archive = this.app.growth.getGrowthArchive();
     const market = this.app.growth.getMarketSnapshot();
+    const wallet = this.app.economy.getWallet();
     const mistakes = this._collectSortedMistakes();
     const postcards = this.app.photoDrone?.listPostcards() || [];
     const activeGrade = this.app.getActiveGrade?.() || 'grade2';
@@ -138,7 +150,7 @@ export class ModalsController {
       </div>
       <div class="hub-tab-row">
         <button class="chip-btn hub-tab ${tab === 'archive' ? 'active' : ''}" data-gtab="archive">🎁 盲盒勋章 <small class="tab-cnt">${archive.collectedBoxCount}/${archive.totalBoxCount}</small></button>
-        <button class="chip-btn hub-tab ${tab === 'market' ? 'active' : ''}" data-gtab="market">👨‍👩‍👧 家长超市 <small class="tab-cnt">⚡${market.availablePoints}</small></button>
+        <button class="chip-btn hub-tab ${tab === 'market' ? 'active' : ''}" data-gtab="market">👨‍👩‍👧 家长超市 <small class="tab-cnt">⚡${wallet.parentPoints}</small></button>
         <button class="chip-btn hub-tab ${tab === 'mistakes' ? 'active' : ''}" data-gtab="mistakes">🎯 错题靶场 <small class="tab-cnt">${mistakes.length}</small></button>
         <button class="chip-btn hub-tab ${tab === 'reading' ? 'active' : ''}" data-gtab="reading">📖 阅读木屋</button>
         <button class="chip-btn hub-tab ${tab === 'postcards' ? 'active' : ''}" data-gtab="postcards">📸 明信片 <small class="tab-cnt">${postcards.length}</small></button>
@@ -166,17 +178,23 @@ export class ModalsController {
 
   _fillArchiveTab(body, archive) {
     const badges = archive.badges || [];
+    const wallet = this.app.economy.getWallet();
     const opened = this._lastOpenedBox;
+    const stampHint =
+      wallet.dailyCapsulesGranted >= wallet.dailyCapsuleLimit
+        ? '今日 2 颗盲盒已全部领满，明天继续集章！'
+        : `今日集章 ${wallet.dailyStampCount % 2}/2 · 再完成 ${wallet.stampsNeededForNext} 项学习任务即得 1 颗盲盒（每日最多 2 颗）`;
+
     body.innerHTML = `
       <div class="mini-card" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:12px;background:linear-gradient(135deg,#fff6d6,#ffebc2);">
         <div>
-          <strong style="font-size:17px;">⭐ 累计星光 ${archive.lifetimeStars} · 🔥 连续学习 ${archive.streakDays} 天 · 🎁 待拆盲盒 ${archive.unopenedCapsules}</strong>
-          <div style="font-size:13px;color:var(--ink-soft);margin-top:4px;">每通关 1 科或完成 1 组拼音特训就能拿到盲盒扭蛋，拆出的手办会自动陈列到温馨小屋原木架上！</div>
+          <strong style="font-size:16.5px;">⭐ 荣誉星光 ${wallet.stars} · 🧱 积木币 ${wallet.coins} · 🔥 连续 ${archive.streakDays} 天 · 🎁 待拆盲盒 ${wallet.capsules}</strong>
+          <div style="font-size:13px;color:var(--ink-soft);margin-top:4px;font-weight:700;">${stampHint}</div>
         </div>
         ${
-          archive.unopenedCapsules > 0
+          wallet.capsules > 0
             ? `<button class="action-btn orange-mega" id="btn-open-gacha">🎁 拆开 1 颗盲盒！</button>`
-            : `<button class="action-btn gold" id="btn-go-earn-box">🚀 去闯关赢盲盒</button>`
+            : `<button class="action-btn gold" id="btn-go-earn-box">🚀 去闯关集章</button>`
         }
       </div>
 
@@ -184,7 +202,11 @@ export class ModalsController {
         opened
           ? `<div class="mini-card" style="margin-bottom:14px;background:linear-gradient(135deg,#e9fff3,#fff7d6);border:3px solid #22b573;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
                <div style="display:flex;align-items:center;gap:14px;">
-                 <div style="font-size:48px;line-height:1;">${opened.theme.icon}</div>
+                 ${
+                   opened.theme.img
+                     ? `<img class="box-reveal-img" src="${opened.theme.img}" alt="${opened.theme.alias}" />`
+                     : `<div style="font-size:48px;line-height:1;">${opened.theme.icon}</div>`
+                 }
                  <div>
                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                      <span class="mission-badge" style="background:#ffbe2e;color:#4f2500;">${opened.box.rarity || 'SSR'}</span>
@@ -201,43 +223,53 @@ export class ModalsController {
 
       ${
         badges.length > 0
-          ? `<div style="margin-bottom:14px;">
-               <div class="section-label">🏅 成长勋章墙</div>
-               <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          ? `<div style="margin-bottom:16px;">
+               <div class="section-label">🏅 成长勋章墙（已点亮 ${badges.filter((b) => b.unlocked).length}/${badges.length}）</div>
+               <div class="badge-grid">
                  ${badges
-                   .map(
-                     (bg) => `
-                   <span class="mission-badge" style="padding:7px 14px;opacity:${bg.unlocked ? 1 : 0.45};background:${bg.unlocked ? '#dff9eb' : '#f2eadc'};color:${bg.unlocked ? '#0f5c37' : '#7a6450'};">
-                     ${bg.unlocked ? '🏅' : '🔒'} ${bg.title || bg.name}
-                   </span>`
-                   )
+                   .map((bg) => {
+                     const svgSrc = BADGE_SVG_MAP[bg.id];
+                     return `
+                       <div class="badge-tile ${bg.unlocked ? 'unlocked' : 'locked'}" title="${bg.desc || ''}">
+                         ${svgSrc ? `<img class="badge-img" src="${svgSrc}" alt="${bg.title || bg.name}" />` : `<span style="font-size:28px;">${bg.unlocked ? '🏅' : '🔒'}</span>`}
+                         <div class="badge-meta">
+                           <strong>${bg.title || bg.name}</strong>
+                           <small>${bg.desc || ''}</small>
+                         </div>
+                       </div>`;
+                   })
                    .join('')}
                </div>
              </div>`
           : ''
       }
 
-      <div class="section-label">✨ 生态岛盲盒手办图鉴</div>
+      <div class="section-label">✨ 生态岛盲盒手办图鉴（已集齐 ${archive.collectedBoxCount}/${archive.totalBoxCount} 款）</div>
       <div class="modal-grid">
         ${(archive.blindBoxes || [])
           .map((b, idx) => {
             const theme = V3_BOX_THEME[b.id] || Object.values(V3_BOX_THEME)[idx % 8] || { icon: '🎁', alias: b.name };
             const isJustOpened = opened && opened.box.id === b.id;
             return `
-              <div class="mini-card" style="opacity:${b.collected ? 1 : 0.62};background:${isJustOpened ? 'linear-gradient(180deg,#e9fff3,#fff3c4)' : b.collected ? 'linear-gradient(180deg,#fffef8,#fff3d6)' : '#f9f4eb'};border-color:${isJustOpened ? '#16a35e' : '#ebdbc6'};">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <span style="font-size:30px;">${b.collected ? theme.icon : '❓'}</span>
-                  <span class="mission-badge">${b.rarity}${b.count > 1 ? ` ×${b.count}` : ''}</span>
+              <div class="mini-card box-card ${b.collected ? 'collected' : 'uncollected'} ${isJustOpened ? 'just-opened' : ''}">
+                <div class="box-art-wrap">
+                  ${
+                    theme.img
+                      ? `<img class="box-art ${b.collected ? '' : 'box-art-locked'}" src="${theme.img}" alt="${theme.alias}" loading="lazy" />`
+                      : `<span style="font-size:40px;">${b.collected ? theme.icon : '❓'}</span>`
+                  }
+                  ${!b.collected ? `<span class="box-mystery-mark">❓</span>` : ''}
+                  <span class="mission-badge box-rarity-pill">${b.rarity}${b.count > 1 ? ` ×${b.count}` : ''}</span>
                 </div>
-                <strong style="display:block;margin:6px 0 4px;font-size:15px;">${theme.alias}</strong>
-                <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '通关拆盲盒即可解锁并陈列进温馨小屋~'}</p>
+                <strong style="display:block;margin:8px 0 3px;font-size:15px;">${b.collected ? theme.alias : '神秘盲盒款'}</strong>
+                <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '集章拆盲盒即可解锁手办并陈列到温馨小屋~'}</p>
               </div>`;
           })
           .join('')}
       </div>
     `;
     body.querySelector('#btn-open-gacha')?.addEventListener('click', () => {
-      const res = this.app.growth.openBlindBoxCapsule();
+      const res = this.app.economy.openCapsule();
       const box = res?.item || res?.box;
       if (res?.ok && box) {
         const theme = V3_BOX_THEME[box.id] || { icon: '🎁', alias: box.name || '神秘手办' };
@@ -248,7 +280,7 @@ export class ModalsController {
         this.app.showCheerBanner(`🎉 拆出【${box.rarity || 'SSR'}】${theme.icon} ${theme.alias}！`, 2800);
         this._renderHub('archive');
       } else {
-        this.app.showToast('🎁 暂时没有待拆盲盒啦，通关任意 1 科就能获得！');
+        this.app.showToast('🎁 暂时没有待拆盲盒啦，完成 2 项任务即可领 1 颗！');
         this._renderHub('archive');
       }
     });
@@ -264,17 +296,19 @@ export class ModalsController {
   }
 
   _fillParentMarketTab(body, archive, market) {
+    const wallet = this.app.economy.getWallet();
     const rawDays = archive.last14Days || archive.starHistory || archive.recentDays || [];
     const days = rawDays.slice(-7);
     const maxStars = Math.max(4, ...days.map((d) => Number(d.stars || d.earnedStars || 0)));
-    const vouchers = market.vouchers || [];
+    const vouchers = this.app.economy.getVouchers();
     const pendingVouchers = vouchers.filter((v) => v.status === 'pending_parent' || v.status === 'pending' || !v.status);
+    const availPts = wallet.parentPoints;
 
     body.innerHTML = `
       <div class="mini-card" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <strong style="font-size:16px;">📊 近 7 天学习趋势</strong>
-          <span class="mission-badge">连续专注 ${archive.streakDays || 0} 天 · 可兑能量 ⚡${market.availablePoints} 点（1⭐ = ${market.pointsPerStar || 2}⚡）</span>
+          <span class="mission-badge">连续专注 ${archive.streakDays || 0} 天 · 可兑心愿 ⚡${availPts} 点 · ${wallet.parentDifficultyLabel}</span>
         </div>
         <div style="display:flex;gap:10px;align-items:flex-end;height:86px;padding:6px 4px;">
           ${(days.length > 0 ? days : [{ shortLabel: '今天', stars: archive.todayStars || 0, isToday: true }])
@@ -329,8 +363,8 @@ export class ModalsController {
       <div class="mini-card" style="margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:${this._parentUnlocked || this._parentGateOpen ? '10px' : '0'};">
           <div>
-            <strong style="font-size:15px;">🔐 家长管理区（添加心愿 / 核销兑换券）</strong>
-            <div style="font-size:12.5px;color:var(--ink-soft);">${this._parentUnlocked ? '已解锁家长权限，可自由定制奖励心愿与核销兑换券' : '为防止小朋友误操作，需先回答 1 道小算题进入'}</div>
+            <strong style="font-size:15px;">🔐 家长管理区（调节积分节奏 / 添加心愿 / 核销兑换券）</strong>
+            <div style="font-size:12.5px;color:var(--ink-soft);">${this._parentUnlocked ? '已解锁家长权限，可调节攒分难易度、定制心愿与核销兑换券' : '为防止小朋友误操作，需先回答 1 道速算题进入'}</div>
           </div>
           ${
             this._parentUnlocked
@@ -352,11 +386,21 @@ export class ModalsController {
         }
         ${
           this._parentUnlocked
-            ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            ? `<div style="margin-bottom:12px;padding:10px 12px;border-radius:14px;background:#fff8e6;border:1.5px solid #edd099;">
+                 <div style="font-size:13px;font-weight:900;margin-bottom:6px;">🎚️ 亲子积分获取节奏（当前：${wallet.parentDifficultyLabel}）</div>
+                 <div class="btn-row" style="gap:6px;">
+                   ${Object.values(PARENT_DIFFICULTY_MODES)
+                     .map(
+                       (m) => `<button class="chip-btn ${wallet.parentDifficulty === m.key ? 'active' : ''}" data-pdiff="${m.key}" style="min-height:38px;font-size:13px;padding:6px 10px;" title="${m.desc}">${m.label}</button>`
+                     )
+                     .join('')}
+                 </div>
+               </div>
+               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                  <input id="custom-wish-title" type="text" placeholder="例如：周末去动物园 / 多听一集故事" style="flex:1;min-width:180px;padding:10px 14px;border-radius:14px;border:2px solid #dfc092;font-size:15px;font-weight:700;" />
                  <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:14px;border:2px solid #dfc092;background:#fffdf8;font-size:14px;font-weight:900;">
                    <span>⚡</span>
-                   <input id="custom-wish-cost" type="number" min="10" max="500" step="10" value="30" style="width:62px;border:none;outline:none;background:transparent;font-size:15px;font-weight:900;color:var(--ink);" />
+                   <input id="custom-wish-cost" type="number" min="10" max="500" step="10" value="40" style="width:62px;border:none;outline:none;background:transparent;font-size:15px;font-weight:900;color:var(--ink);" />
                    <span>点</span>
                  </label>
                  <button class="action-btn gold" id="btn-add-wish">➕ 添加心愿</button>
@@ -365,18 +409,18 @@ export class ModalsController {
         }
       </div>
 
-      <div class="section-label">🛒 亲子奖励小超市（可用能量 ⚡${market.availablePoints} 点）</div>
+      <div class="section-label">🛒 亲子奖励小超市（可用心愿点 ⚡${availPts} 点）</div>
       <div class="modal-grid">
         ${(market.catalog || [])
           .map(
             (item) => {
-              const canRedeem = market.availablePoints >= item.costPoints;
+              const canRedeem = availPts >= item.costPoints;
               return `
           <div class="mini-card">
             <span class="mission-badge" style="background:${item.badgeColor || '#f59e0b'}22;color:${item.badgeColor || '#b85d00'};">${item.badge || '亲子奖励'}</span>
             <h4 style="margin:6px 0 4px;">${item.title}</h4>
             <p style="font-size:12px;color:var(--ink-soft);margin:0 0 10px;">${item.desc || ''}</p>
-            <button class="action-btn ${canRedeem ? 'gold' : 'secondary'}" data-redeem="${item.id}" ${canRedeem ? '' : 'disabled'}>${canRedeem ? `⚡${item.costPoints} 点兑换` : `还差 ⚡${item.costPoints - market.availablePoints} 点`}</button>
+            <button class="action-btn ${canRedeem ? 'gold' : 'secondary'}" data-redeem="${item.id}" ${canRedeem ? '' : 'disabled'}>${canRedeem ? `⚡${item.costPoints} 点兑换` : `还差 ⚡${item.costPoints - availPts} 点`}</button>
           </div>`;
             }
           )
@@ -401,6 +445,16 @@ export class ModalsController {
       this.app.sound.playPop();
       this._renderHub('market');
     });
+    body.querySelectorAll('[data-pdiff]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const key = b.dataset.pdiff;
+        this.app.economy.setParentDifficulty(key);
+        this.app.sound.playPop();
+        const meta = PARENT_DIFFICULTY_MODES[key];
+        this.app.showToast(`🎚️ 已切换积分节奏：${meta?.label}（${meta?.desc}）`, 2600);
+        this._renderHub('market');
+      });
+    });
     body.querySelectorAll('[data-pg-ans]').forEach((b) => {
       b.addEventListener('click', () => {
         if (b.dataset.pgAns === '84') {
@@ -416,9 +470,11 @@ export class ModalsController {
       });
     });
 
+    const catalogById = new Map((market.catalog || []).map((x) => [x.id, x]));
     body.querySelectorAll('[data-redeem]').forEach((b) => {
       b.addEventListener('click', () => {
-        const r = this.app.growth.redeemReward(b.dataset.redeem);
+        const item = catalogById.get(b.dataset.redeem);
+        const r = this.app.economy.redeemRewardItem(item);
         if (r.ok) {
           this.app.sound.playSuccess();
           this.app.showToast('🎟️ 兑换券已生成！请爸爸妈妈在上方核销兑现~');
@@ -428,7 +484,7 @@ export class ModalsController {
     });
     body.querySelectorAll('[data-confirm-v]').forEach((b) => {
       b.addEventListener('click', () => {
-        const r = this.app.growth.confirmVoucher(b.dataset.confirmV);
+        const r = this.app.economy.confirmVoucher(b.dataset.confirmV);
         if (r?.ok) {
           this.app.sound.playVictory();
           this.app.showToast('✅ 亲子奖励已核销兑现！给努力学习的小特工点个赞！');
@@ -438,7 +494,7 @@ export class ModalsController {
     });
     body.querySelectorAll('[data-cancel-v]').forEach((b) => {
       b.addEventListener('click', () => {
-        const r = this.app.growth.cancelVoucher(b.dataset.cancelV);
+        const r = this.app.economy.cancelVoucher(b.dataset.cancelV);
         if (r?.ok) {
           this.app.sound.playPop();
           this.app.showToast('↩️ 已退回兑换点数！');
@@ -521,8 +577,14 @@ export class ModalsController {
             btn.classList.add('correct');
             body.querySelectorAll('[data-mk-opt]').forEach((b) => { b.disabled = true; });
             if (this._mistakeTryCount === 1) {
+              const bonus = this.app.economy.awardMistakeSolved(m.questionId);
+              this.app.refreshHud();
               this.app.sound.playVictory();
-              if (fb) fb.textContent = '🎉 独立一次攻克！这道错题已从靶场消灭！';
+              if (fb) {
+                fb.textContent = bonus.claimed
+                  ? '🎉 独立一次攻克！消灭错题奖励 🧱+1 积木币，已从靶场移除！'
+                  : '🎉 独立一次攻克！这道错题已从靶场消灭！';
+              }
               this._clearMistakeTimer();
               this._mistakeAutoReturnTimer = setTimeout(() => {
                 if (this._currentHubTab === 'mistakes' && this._activeMistake?.questionId === m.questionId) {
@@ -638,15 +700,14 @@ export class ModalsController {
           rdDone = true;
           btn.classList.add('correct');
           body.querySelectorAll('[data-rd-ok]').forEach((b) => { b.disabled = true; });
-          const r = this.app.store.claimChineseStoryReward(mission.missionId);
+          this.app.store.claimChineseStoryReward(mission.missionId);
           this.app.growth.syncFromStore(this.app.store);
+          const eco = this.app.economy.awardReadingStory(mission.missionId);
           this.app.refreshHud();
           this.app.sound.playSuccess();
-          const stars = r.starsAdded ?? r.grantedStars ?? 0;
-          const parts = r.partsAdded ?? r.grantedParts ?? 0;
           if (fb) {
-            fb.textContent = r.claimed
-              ? `🎉 答对啦！阅读木屋奖励 ⭐+${stars} 🧱+${parts}`
+            fb.textContent = eco.claimed
+              ? `🎉 答对啦！阅读木屋奖励 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}${eco.capsuleGranted ? ' + 🎁盲盒×1！' : ''}`
               : '🎉 答对啦！今天这篇阅读奖励已经领过啦，重温一遍更棒！';
           }
         } else {

@@ -122,17 +122,30 @@ export class MissionController {
       const settleKey = `${this.ctx.mission.missionId}:seg:${snap.currentQuestionIndex}`;
       if (this._settledCacheKey !== settleKey) {
         this._settledCacheKey = settleKey;
-        this._settledReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
+        const coreReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
         this.app.growth.syncFromStore(this.app.store);
+        const ecoReport = this.app.economy.awardMission({
+          subject: this.subject,
+          missionId: this.ctx.mission.missionId,
+          segmentNumber: 1,
+          firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
+          totalQuestions: coreReport.answeredInBlock || 5,
+          isReplay: Boolean(coreReport.isReplayWithoutNewReward),
+        });
+        this._settledReport = { ...coreReport, eco: ecoReport };
         this.app.refreshHud();
         this.app.sound.playVictory();
       }
-      const report = this._settledReport || {};
-      const earnedStars = report.newlyEarnedStars ?? report.starsAdded ?? 0;
-      const earnedParts = report.newlyEarnedParts ?? report.partsAdded ?? 0;
-      const rewardLine = report.isReplayWithoutNewReward
+      const eco = this._settledReport?.eco || {};
+      const wallet = this.app.economy.getWallet();
+      const capHint = eco.capsuleGranted
+        ? '🎁 集章达成，获得 1 颗盲盒扭蛋！'
+        : wallet.stampsNeededForNext > 0
+          ? `再完成 ${wallet.stampsNeededForNext} 项学习任务即可领 1 颗盲盒！`
+          : '今日 2 颗盲盒已全部领完，明天继续加油！';
+      const rewardLine = !eco.claimed
         ? '🎉 彩虹桥前半段复习通关！（本段今日首通奖励已领过）'
-        : `🎉 彩虹桥搭好一半啦！收获 ⭐+${earnedStars} 🧱+${earnedParts}`;
+        : `${eco.tierLabel}！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}（独立首答 ${this._settledReport.firstTryCorrectInBlock || 0}/${this._settledReport.answeredInBlock || 5}）`;
       this.panel.innerHTML = `
         <div class="mission-head">
           <span class="mission-badge">🏁 数学前半段（5 题）完成！</span>
@@ -140,7 +153,7 @@ export class MissionController {
         </div>
         <div class="mission-prompt">${rewardLine}</div>
         <div class="mission-feedback">
-          <span>进度已自动保存到第 ${snap.currentQuestionIndex + 1} 题，随时回来都能接着做！</span>
+          <span>${capHint} 进度已保存到第 ${snap.currentQuestionIndex + 1} 题。</span>
           <button class="action-btn orange-mega" id="m-next-seg">继续后半段（第 6～10 题）→</button>
         </div>
       `;
@@ -160,17 +173,30 @@ export class MissionController {
       const settleKey = `${this.ctx.mission.missionId}:done`;
       if (this._settledCacheKey !== settleKey) {
         this._settledCacheKey = settleKey;
-        this._settledReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
+        const coreReport = this.app.store.settleSegmentOrMission(this.subject, snap, this.ctx.mission);
         this.app.growth.syncFromStore(this.app.store);
+        const ecoReport = this.app.economy.awardMission({
+          subject: this.subject,
+          missionId: this.ctx.mission.missionId,
+          segmentNumber: coreReport.segmentNumber || 2,
+          firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
+          totalQuestions: coreReport.answeredInBlock || 5,
+          isReplay: Boolean(coreReport.isReplayWithoutNewReward),
+        });
+        this._settledReport = { ...coreReport, eco: ecoReport };
         this.app.refreshHud();
         this.app.sound.playVictory();
       }
-      const report = this._settledReport || {};
-      const earnedStars = report.newlyEarnedStars ?? report.starsAdded ?? 0;
-      const earnedParts = report.newlyEarnedParts ?? report.partsAdded ?? 0;
-      const rewardLine = report.isReplayWithoutNewReward
+      const eco = this._settledReport?.eco || {};
+      const wallet = this.app.economy.getWallet();
+      const capHint = eco.capsuleGranted
+        ? '🎁 集章达成，获得 1 颗新盲盒扭蛋！快去成长中心拆开吧！'
+        : wallet.stampsNeededForNext > 0
+          ? `今日集章 ${wallet.dailyStampCount % 2}/2 · 再完成 ${wallet.stampsNeededForNext} 项即得 1 颗盲盒！`
+          : '今日 2 颗盲盒已全部领齐，可以去装扮小屋或换装啦！';
+      const rewardLine = !eco.claimed
         ? '🎊 复习通关！今天这科的首通奖励已经领过啦，越练越熟练！'
-        : `🎊 地标升级啦！收获 ⭐+${earnedStars} 🧱+${earnedParts}，并获得盲盒扭蛋进度！`;
+        : `${eco.tierLabel}！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}（首答 ${this._settledReport.firstTryCorrectInBlock || 0}/${this._settledReport.answeredInBlock || 5}）`;
       this.panel.innerHTML = `
         <div class="mission-head">
           <span class="mission-badge">🏆 ${meta.displayName} · ${meta.worldName} 通关大捷！</span>
@@ -178,8 +204,9 @@ export class MissionController {
         </div>
         <div class="mission-prompt">${rewardLine}</div>
         <div class="mission-feedback">
-          <span>可以回温馨小屋摆新家具，或者回生态岛去下一站！</span>
+          <span>${capHint}</span>
           <div class="btn-row">
+            ${eco.capsuleGranted ? `<button class="action-btn orange-mega" id="m-go-box" style="min-height:46px;font-size:16px;padding:8px 18px;">🎁 去拆盲盒</button>` : ''}
             <button class="action-btn gold" id="m-go-house">🏠 装扮小屋</button>
             <button class="action-btn" id="m-go-island">🏝️ 回生态岛</button>
           </div>
@@ -188,6 +215,10 @@ export class MissionController {
       this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.app.switchView('island'));
       this.panel.querySelector('#m-go-island')?.addEventListener('click', () => this.app.switchView('island'));
       this.panel.querySelector('#m-go-house')?.addEventListener('click', () => this.app.switchView('house'));
+      this.panel.querySelector('#m-go-box')?.addEventListener('click', async () => {
+        await this.app.switchView('island');
+        this.app.openModal('growth');
+      });
       return;
     }
 
@@ -628,25 +659,20 @@ export class MissionController {
         this.panel.classList.remove('pinyin-compact');
         if (this._isGrade4Pinyin()) {
           claimGrade4PinyinReward(this.pinyinDrill.id);
-          this.app.refreshHud();
-          this.app.sound.playVictory();
-          this.app.showToast(`🔥 拼音特训通关！已完成「${this.pinyinDrill.title}」全部 ${this.pinyinDrill.items.length} 字！`, 3000);
-          this.app.switchView('island');
         } else {
-          const reward = this.app.store.claimPinyinDrillReward(this.pinyinDrill.id);
+          this.app.store.claimPinyinDrillReward(this.pinyinDrill.id);
           this.app.growth.syncFromStore(this.app.store);
-          this.app.refreshHud();
-          this.app.sound.playVictory();
-          const stars = reward.starsAdded ?? reward.grantedStars ?? 0;
-          const parts = reward.partsAdded ?? reward.grantedParts ?? 0;
-          this.app.showToast(
-            reward.claimed
-              ? `🔥 拼音组通关！收获 ⭐+${stars} 🧱+${parts}`
-              : `🔥 拼音组复习通关！「${this.pinyinDrill.title}」已巩固完成（本组首通奖励已领过）`,
-            3000
-          );
-          this.app.switchView('island');
         }
+        const eco = this.app.economy.awardPinyinDrill(this.pinyinDrill.id);
+        this.app.refreshHud();
+        this.app.sound.playVictory();
+        this.app.showToast(
+          eco.claimed
+            ? `🔥 拼音特训通关！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}${eco.capsuleGranted ? ' + 🎁盲盒×1！' : ''}`
+            : `🔥 拼音复习通关！「${this.pinyinDrill.title}」已巩固完成（本组首通奖励已领过）`,
+          3200
+        );
+        this.app.switchView('island');
       }
     };
     this.panel.querySelector('#py-next')?.addEventListener('click', goNext);
