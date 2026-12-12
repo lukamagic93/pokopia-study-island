@@ -22,6 +22,7 @@ import {
   GEAR_COIN_PRICES,
   FURNITURE_COIN_PRICES,
   HOUSE_THEME_CATALOG,
+  V3_BOX_THEME,
 } from './engine/economyV3.js';
 
 const { core, constants } = window.BlockAgentEngine;
@@ -414,6 +415,26 @@ class PokopiaApp {
     });
   }
 
+  getCollectedBlindBoxes() {
+    this.growth.syncFromStore(this.store);
+    const arch = this.growth.getGrowthArchive();
+    return (arch.blindBoxes || [])
+      .filter((b) => b.collected)
+      .map((b, idx) => {
+        const theme = V3_BOX_THEME[b.id] || Object.values(V3_BOX_THEME)[idx % 8] || { icon: '🎁', alias: b.name };
+        return {
+          id: b.id,
+          name: b.name,
+          alias: theme.alias || b.name,
+          icon: theme.icon || '🎁',
+          img: theme.img || '',
+          rarity: b.rarity || 'SSR',
+          quote: b.quote || '已陈列在温馨小屋金色盲盒展示柜里！',
+          count: b.count || 1,
+        };
+      });
+  }
+
   getMistakeCountsBySubject() {
     const activeGrade = this.getActiveGrade();
     const enabled = this.getSubjectsForGrade(activeGrade);
@@ -503,24 +524,31 @@ class PokopiaApp {
         let cur = 0;
         let tot = 5;
         let lessonTitle = '';
+        let pyDraft = null;
         if (subj === 'pinyin') {
           cur = pyDone;
           tot = pyTotal;
-          lessonTitle = py.drills?.find((d) => !d.completed)?.title || '全部拼音组已通关';
+          pyDraft = this.economy.getPinyinDraft(activeGrade);
+          lessonTitle = pyDraft
+            ? `${pyDraft.drillTitle}（做到第 ${pyDraft.idx}/${pyDraft.total} 字）`
+            : (py.drills?.find((d) => !d.completed)?.title || '全部拼音组已通关');
         } else {
           const c = cardMap.get(subj);
           cur = c?.progressCurrent || 0;
           tot = c?.progressTotal || 5;
           lessonTitle = c?.todayTitle || '今日闯关';
         }
-        const pct = Math.min(100, Math.round((cur / Math.max(1, tot)) * 100));
+        const frac = subj === 'pinyin' && pyDraft ? (cur + pyDraft.idx / Math.max(1, pyDraft.total)) / Math.max(1, tot) : cur / Math.max(1, tot);
+        const pct = Math.min(100, Math.round(frac * 100));
         const done = cur >= tot;
         const mCnt = mistakeCounts[subj] || 0;
         const statusTxt = done
           ? '✅ 已通关'
-          : cur > 0
-            ? `做到第 ${cur}/${tot} ${subj === 'pinyin' ? '组' : '题'}`
-            : `未开始 (0/${tot})`;
+          : subj === 'pinyin' && pyDraft
+            ? `${cur}/${tot}组 · ${pyDraft.idx}/${pyDraft.total}字`
+            : cur > 0
+              ? `做到第 ${cur}/${tot} ${subj === 'pinyin' ? '组' : '题'}`
+              : `未开始 (0/${tot})`;
         return `
           <button class="subj-prog-card ${ui.cls} ${done ? 'is-done' : ''}" data-subj="${subj}">
             <div class="subj-prog-top">
@@ -704,6 +732,7 @@ class PokopiaApp {
         const w = new CozyHouseWorld(this.engine, this.assets, this.sound, {
           getActiveGrade: () => this.getActiveGrade(),
           onAllyFact: (fact) => this.showToast(`💖 ${fact}`, 4800),
+          onBlindBoxTap: (box) => this.showToast(`🎁 【${box.rarity || 'SSR'}】${box.alias}：「${box.quote || '已珍藏在小屋盲盒展示柜啦！'}」`, 3800),
           onLayoutChanged: (n, action) => {
             if (action === 'ally_blocked') this.showToast('🦆 小动物正站在这儿呢，换个空地板格子摆吧~', 2200);
             else if (action === 'oob') this.showToast('🧱 离墙壁太近啦，往屋里挪一格再摆哦~', 2000);
@@ -716,7 +745,7 @@ class PokopiaApp {
         });
         await w.init();
         await w.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
-        w.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
+        w.syncBlindBoxTrophies(this.getCollectedBlindBoxes());
         const activeThemeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
         w.applyTheme(activeThemeMeta);
         this.engine.worldRoot.add(w.group);
@@ -727,7 +756,7 @@ class PokopiaApp {
     return this._worldInitPromises.house;
   }
 
-  async switchView(nextView) {
+  async switchView(nextView, opts = {}) {
     const seq = ++this._viewSwitchSeq;
     if (nextView === 'wardrobe' && !this.worlds.wardrobe) {
       this.showToast('🎒 正在打开换装台...', 1500);
@@ -775,6 +804,7 @@ class PokopiaApp {
 
     if (nextView === 'island') {
       this.worlds.island.activate();
+      this.refreshHud();
       if (this.eyeRestPending) this.flushDeferredEyeRest();
     } else if (nextView === 'wardrobe') {
       const heroId = this.getActiveHeroId();
@@ -788,13 +818,21 @@ class PokopiaApp {
       this._renderWardrobePanel();
     } else if (nextView === 'house') {
       this._houseDockCollapsed = false;
-      this._houseDockTab = 'furniture';
+      this._houseDockTab = opts?.focusBoxId ? 'trophies' : 'furniture';
       this._housePreviewTheme = null;
       this.worlds.house.activate();
       const activeThemeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
       this.worlds.house.applyTheme(activeThemeMeta);
       this.worlds.house.syncHeroGear(this.getActiveHeroId(), this.getEquippedGearIds());
-      this.worlds.house.syncBlindBoxTrophies(this.growth.getGrowthArchive().collectedBoxCount || 0);
+      const collectedBoxes = this.getCollectedBlindBoxes();
+      this.worlds.house.syncBlindBoxTrophies(collectedBoxes);
+      if (opts?.focusBoxId) {
+        this.worlds.house.focusOnBlindBoxShowcase(opts.focusBoxId);
+        const targetBox = collectedBoxes.find((b) => b.id === opts.focusBoxId) || collectedBoxes[0];
+        if (targetBox) {
+          this.showToast(`✨ 你的「${targetBox.alias}」已陈列在右后墙的金色盲盒展示柜上，点它还能互动哦！`, 3800);
+        }
+      }
       this._renderHouseDock();
     }
   }
@@ -841,11 +879,13 @@ class PokopiaApp {
     const rec = this._getNextRecommendedSubject();
     const cards = this.store.getHomeCards();
     const py = this.getActivePinyinSummary();
+    const pyDraft = this.economy.getPinyinDraft(this.getActiveGrade());
     const mistakeCounts = this.getMistakeCountsBySubject();
     const progInfo = {
       pinyin: {
         cur: (py.completedDrillIds || []).length,
         tot: py.totalDrills || 8,
+        draft: pyDraft,
       },
     };
     cards.forEach((c) => {
@@ -863,9 +903,10 @@ class PokopiaApp {
       const el = container.querySelector(`[data-lm="${lm.id}"]`);
       if (!el) continue;
       const info = progInfo[lm.id] || { cur: 0, tot: 5 };
-      const pct = Math.min(100, Math.round((info.cur / Math.max(1, info.tot)) * 100));
+      const draftFrac = info.draft ? info.draft.idx / Math.max(1, info.draft.total) : 0;
+      const pct = Math.min(100, Math.round(((info.cur + draftFrac) / Math.max(1, info.tot)) * 100));
       const isDone = info.cur >= info.tot;
-      const isInProg = info.cur > 0 && !isDone;
+      const isInProg = (info.cur > 0 || Boolean(info.draft)) && !isDone;
       const isRec = !isDone && rec && rec.id === lm.id;
       const mCnt = mistakeCounts[lm.id] || 0;
 
@@ -875,9 +916,11 @@ class PokopiaApp {
 
       const progBadge = isDone
         ? `<small class="lm-prog done">✅ 已通关</small>`
-        : isInProg
-          ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}</small>`
-          : `<small class="lm-prog">${info.cur}/${info.tot}</small>`;
+        : info.draft
+          ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot} · ${info.draft.idx}/${info.draft.total}字</small>`
+          : isInProg
+            ? `<small class="lm-prog active">▶ ${info.cur}/${info.tot}</small>`
+            : `<small class="lm-prog">${info.cur}/${info.tot}</small>`;
       const errBadge = mCnt > 0 ? `<span class="lm-err-pill">错${mCnt}</span>` : '';
       const recBadge = isRec ? '<span class="lm-rec-pill">⭐推荐</span>' : '';
       const barHtml = `<span class="lm-bar-track"><span class="lm-bar-fill" style="width:${pct}%;"></span></span>`;
@@ -1582,24 +1625,30 @@ class PokopiaApp {
       return;
     }
 
+    const collectedBoxes = this.getCollectedBlindBoxes();
     const modeHint =
-      dockTab === 'theme'
-        ? (this._housePreviewTheme ? `👀 正在试看「${this._housePreviewTheme.name}」· 点下方兑换即可永久装上` : `🎨 主题壁纸地板商店（现有 🧱${wallet.coins} 积木币）`)
-        : mode === 'move' && selMeta
-          ? `✋ 移动「${selMeta.name}」· 点空地板放下`
-          : mode === 'place' && selMeta
-            ? `➕ 摆放「${selMeta.name}」· 点空地板放下，点「取消摆放」或再点图标退出`
-            : mode === 'remove'
-              ? '🧹 收纳模式 · 点房间家具即可收起'
-              : pickedMeta
-                ? `🪑 已选中「${pickedMeta.name}」`
-                : '拖动可旋转视野 · 点家具调整 · 点下方图标摆放';
+      dockTab === 'trophies'
+        ? (collectedBoxes.length > 0
+            ? `🎁 已陈列 ${collectedBoxes.length}/8 款盲盒在右后墙展示柜 · 点下方手办立刻镜头特写！`
+            : '🎁 还没有拆出盲盒手办哦，闯关集章后拆开就会自动陈列在右后墙展示柜！')
+        : dockTab === 'theme'
+          ? (this._housePreviewTheme ? `👀 正在试看「${this._housePreviewTheme.name}」· 点下方兑换即可永久装上` : `🎨 主题壁纸地板商店（现有 🧱${wallet.coins} 积木币）`)
+          : mode === 'move' && selMeta
+            ? `✋ 移动「${selMeta.name}」· 点空地板放下`
+            : mode === 'place' && selMeta
+              ? `➕ 摆放「${selMeta.name}」· 点空地板放下，点「取消摆放」或再点图标退出`
+              : mode === 'remove'
+                ? '🧹 收纳模式 · 点房间家具即可收起'
+                : pickedMeta
+                  ? `🪑 已选中「${pickedMeta.name}」`
+                  : '拖动可旋转视野 · 点家具调整 · 点墙上盲盒手办互动';
 
     panel.innerHTML = `
       <div class="house-head-row">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button class="chip-btn hs-compact-btn ${dockTab === 'furniture' ? 'active' : ''}" data-hs-tab="furniture" style="flex:0 0 auto;min-width:auto;">🪑 家具</button>
           <button class="chip-btn hs-compact-btn ${dockTab === 'theme' ? 'active' : ''}" data-hs-tab="theme" style="flex:0 0 auto;min-width:auto;">🎨 壁纸地板</button>
+          <button class="chip-btn hs-compact-btn ${dockTab === 'trophies' ? 'active' : ''}" data-hs-tab="trophies" style="flex:0 0 auto;min-width:auto;">🎁 盲盒陈列 (${collectedBoxes.length}/8)</button>
           <strong class="house-head-title">${modeHint}</strong>
         </div>
         <div class="btn-row" style="gap:6px;">
@@ -1622,7 +1671,30 @@ class PokopiaApp {
         </div>
       </div>
       ${
-        dockTab === 'theme'
+        dockTab === 'trophies'
+          ? `<div class="furn-strip">
+               ${
+                 collectedBoxes.length === 0
+                   ? `<div style="display:flex;align-items:center;gap:12px;padding:6px 4px;font-weight:800;font-size:14px;color:var(--ink-soft);">
+                        <span>右后墙的「✨ 盲盒手办展示柜」正空着等你来填满哦！</span>
+                        <button class="action-btn gold hs-compact-btn" id="hs-go-gacha">🎁 去成长中心拆盲盒</button>
+                      </div>`
+                   : `${collectedBoxes
+                        .map(
+                          (b) => `
+                        <button class="trophy-dock-card" data-focus-box="${b.id}">
+                          ${b.img ? `<img class="trophy-dock-img" src="${b.img}" alt="${b.alias}" />` : `<span style="font-size:28px;">${b.icon}</span>`}
+                          <div style="text-align:left;">
+                            <strong style="display:block;font-size:12.5px;">${b.alias}</strong>
+                            <small style="color:#b85d00;font-weight:900;">👀 点我看展示柜</small>
+                          </div>
+                        </button>`
+                        )
+                        .join('')}
+                      ${wallet.capsules > 0 ? `<button class="action-btn orange-mega hs-compact-btn" id="hs-go-gacha" style="flex:0 0 auto;align-self:center;">🎁 还有 ${wallet.capsules} 颗待拆</button>` : ''}`
+               }
+             </div>`
+          : dockTab === 'theme'
           ? `<div class="furn-strip">
                ${HOUSE_THEME_CATALOG.map((t) => {
                  const unlocked = this.economy.isThemeUnlocked(t.id);
@@ -1678,9 +1750,26 @@ class PokopiaApp {
           const activeMeta = HOUSE_THEME_CATALOG.find((t) => t.id === this.economy.getWallet().activeTheme) || HOUSE_THEME_CATALOG[0];
           this.worlds.house.applyTheme(activeMeta);
         }
+        if (this._houseDockTab === 'trophies') {
+          this.worlds.house.focusOnBlindBoxShowcase();
+        }
         this.sound.playPop();
         this._renderHouseDock();
       });
+    });
+    panel.querySelectorAll('[data-focus-box]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const bid = b.dataset.focusBox;
+        this.worlds.house.focusOnBlindBoxShowcase(bid);
+        const found = collectedBoxes.find((x) => x.id === bid);
+        if (found) {
+          this.showToast(`🎁 【${found.rarity}】${found.alias}：「${found.quote}」`, 3200);
+        }
+      });
+    });
+    panel.querySelector('#hs-go-gacha')?.addEventListener('click', async () => {
+      await this.switchView('island');
+      this.openModal('growth');
     });
     panel.querySelectorAll('[data-theme-use], [data-theme-pick]').forEach((b) => {
       b.addEventListener('click', () => {

@@ -32,6 +32,8 @@ export class MissionController {
     this._sessionWrongCount = 0;
     this._settledCacheKey = null;
     this._settledReport = null;
+    this._completedBackupSnapshot = null;
+    this._isCompletedPrompt = false;
     this.pinyinDrill = null;
     this.pinyinIdx = 0;
     this._pinyinResults = {}; // itemIndex -> 'first' | 'hint'
@@ -54,6 +56,8 @@ export class MissionController {
     this._sessionWrongCount = 0;
     this._settledCacheKey = null;
     this._settledReport = null;
+    this._completedBackupSnapshot = null;
+    this._isCompletedPrompt = false;
     if (subject === 'pinyin') {
       await this.openPinyinHub();
       return;
@@ -67,7 +71,31 @@ export class MissionController {
 
     let activeRes = res;
     if (res.mode === 'completed') {
-      activeRes = this.app.store.startOrResumeMission(subject, { mode: 'replay' });
+      // NEVER silently wipe a completed 5/5 mission back to 0/5! Show a safe review confirmation card instead.
+      this._completedBackupSnapshot = JSON.parse(JSON.stringify(res.snapshot));
+      this._isCompletedPrompt = true;
+    } else if (activeRes.snapshot) {
+      // Restore visual step-dot history & auto-skip any already-answered question if saved during HIT_SUCCESS!
+      const qs = activeRes.mission?.questions || [];
+      const ansSet = new Set(activeRes.snapshot.answeredQuestionIds || []);
+      const wrongMap = activeRes.snapshot.wrongCountByQuestion || {};
+      qs.forEach((mq, idx) => {
+        if (ansSet.has(mq.id)) {
+          this._qResults[idx] = (wrongMap[mq.id] || 0) > 0 ? 'hint' : 'first';
+        }
+      });
+      this._sessionWrongCount = Object.values(wrongMap).filter((n) => n > 0).length;
+      if (
+        !activeRes.snapshot.isFinished &&
+        activeRes.snapshot.currentQuestionIndex < qs.length &&
+        ansSet.has(qs[activeRes.snapshot.currentQuestionIndex]?.id)
+      ) {
+        const firstUnanswered = qs.findIndex((mq) => !ansSet.has(mq.id));
+        if (firstUnanswered >= 0) {
+          activeRes.snapshot.currentQuestionIndex = firstUnanswered;
+          this.app.store.saveAndExit(subject, activeRes.snapshot);
+        }
+      }
     }
 
     this.ctx = core.createCombatContext(activeRes.mission, activeRes.snapshot, Date.now());
@@ -103,6 +131,42 @@ export class MissionController {
     const total = this.ctx.mission.questions.length;
     const qNum = Math.min(snap.currentQuestionIndex + 1, total);
     const gradeTag = this.app.getActiveGrade?.() === 'grade4' ? '四上' : '二上';
+
+    // 0. COMPLETED REVIEW PROMPT (prevents accidental 5/5 -> 0/5 reset!)
+    if (this._isCompletedPrompt) {
+      this.panel.innerHTML = `
+        <div class="mission-head">
+          <span class="mission-badge" style="background:#dff9eb;color:#0f5c37;">🏆 ${gradeTag}·${meta.displayName} · 今日已通关（${total}/${total}）</span>
+          <button class="action-btn secondary" id="m-exit">🏝️ 回生态岛</button>
+        </div>
+        <div class="mission-prompt">🎉 今日课题「${this.ctx.mission.title || meta.displayName}」已经全部通关啦！</div>
+        <div class="mission-feedback">
+          <span>重温复习不会清除今天的通关记录；也可以直接去错题本巩固薄弱题哦~</span>
+          <div class="btn-row">
+            <button class="action-btn gold" id="m-start-replay">🔄 重温复习一遍</button>
+            <button class="action-btn secondary" id="m-go-mistakes">📕 去错题本</button>
+            <button class="action-btn" id="m-back-island">🏝️ 回生态岛</button>
+          </div>
+        </div>
+      `;
+      this.panel.querySelector('#m-exit')?.addEventListener('click', () => this.saveAndReturn());
+      this.panel.querySelector('#m-back-island')?.addEventListener('click', () => this.saveAndReturn());
+      this.panel.querySelector('#m-go-mistakes')?.addEventListener('click', async () => {
+        await this.saveAndReturn();
+        this.app.openModal('mistakes');
+      });
+      this.panel.querySelector('#m-start-replay')?.addEventListener('click', async () => {
+        this._isCompletedPrompt = false;
+        this._qResults = {};
+        this._sessionWrongCount = 0;
+        const replayRes = this.app.store.startOrResumeMission(this.subject, { mode: 'replay' });
+        this.ctx = core.createCombatContext(replayRes.mission, replayRes.snapshot, Date.now());
+        this.app.combatCtx = this.ctx;
+        await this.app.worlds.mission.prepareSubject(this.subject, this.ctx.currentQuestion);
+        this.renderMission();
+      });
+      return;
+    }
 
     // 1. DEMO_GUIDE
     if (phase === 'DEMO_GUIDE') {
@@ -454,14 +518,58 @@ export class MissionController {
   }
 
   saveAndReturn() {
-    const midProgress = this.ctx && this.subject && this.subject !== 'pinyin' && this.ctx.phase !== 'DEMO_GUIDE' && this.ctx.phase !== 'SETTLEMENT';
-    if (this.ctx && this.subject && this.subject !== 'pinyin') {
-      this.app.store.saveAndExit(this.subject, this.ctx.snapshot);
+    // If exiting a replay of an already-completed subject, ALWAYS restore the completed snapshot so 5/5 never regresses to 0/5!
+    if (this._completedBackupSnapshot && this.subject && this.subject !== 'pinyin') {
+      const finishedReplay = Boolean(this.ctx?.snapshot?.isFinished);
+      if (!finishedReplay) {
+        this.app.store.saveAndExit(this.subject, this._completedBackupSnapshot);
+      }
+      this._completedBackupSnapshot = null;
+      this._isCompletedPrompt = false;
+      this.app.refreshHud();
+      this.app.switchView('island');
+      this.app.showToast('✅ 已保留今日通关记录！', 1800);
+      return;
     }
+
+    let savedDone = 0;
+    let savedTotal = 5;
+    let isFinished = false;
+    if (this.ctx && this.subject && this.subject !== 'pinyin') {
+      // If child clicks Exit right while HIT_SUCCESS is showing, auto-advance first so the answered question is cleanly banked!
+      if (this.ctx.phase === 'HIT_SUCCESS') {
+        this.ctx = core.acknowledgeHitAndAdvance(this.ctx, Date.now());
+        this.app.combatCtx = this.ctx;
+        if (this.ctx.phase === 'SETTLEMENT' || this.ctx.phase === 'SEGMENT_CHECKPOINT') {
+          const segNo = this.ctx.phase === 'SEGMENT_CHECKPOINT' ? 1 : 2;
+          const settleKey = `${this.ctx.mission.missionId}:${this.ctx.phase === 'SETTLEMENT' ? 'done' : `seg:${this.ctx.snapshot.currentQuestionIndex}`}`;
+          if (this._settledCacheKey !== settleKey) {
+            this._settledCacheKey = settleKey;
+            const coreReport = this.app.store.settleSegmentOrMission(this.subject, this.ctx.snapshot, this.ctx.mission);
+            this.app.growth.syncFromStore(this.app.store);
+            this.app.economy.awardMission({
+              subject: this.subject,
+              missionId: this.ctx.mission.missionId,
+              segmentNumber: coreReport.segmentNumber || segNo,
+              firstTryCorrect: coreReport.firstTryCorrectInBlock || 0,
+              totalQuestions: coreReport.answeredInBlock || 5,
+              isReplay: Boolean(coreReport.isReplayWithoutNewReward),
+            });
+          }
+        }
+      }
+      this.app.store.saveAndExit(this.subject, this.ctx.snapshot);
+      savedDone = (this.ctx.snapshot.answeredQuestionIds || []).length;
+      savedTotal = this.ctx.mission?.questions?.length || 5;
+      isFinished = Boolean(this.ctx.snapshot.isFinished);
+    }
+
     this.app.refreshHud();
     this.app.switchView('island');
-    if (midProgress) {
-      this.app.showToast('💾 答题进度已自动保存，随时回来接着闯关~', 2000);
+    if (isFinished) {
+      this.app.showToast(`🏆 本关 ${savedTotal}/${savedTotal} 题已完成并保存！`, 2200);
+    } else if (savedDone > 0) {
+      this.app.showToast(`💾 已保存进度（${savedDone}/${savedTotal} 题），随时回来接着闯关！`, 2200);
     }
   }
 
@@ -478,22 +586,52 @@ export class MissionController {
     return this._isGrade4Pinyin() ? getGrade4PinyinDrillById(drillId) : content.getPinyinDrillById(drillId);
   }
 
+  _savePinyinProgress(advanceIfCorrect = false) {
+    if (!this.pinyinDrill) return 0;
+    const total = (this.pinyinDrill.items || []).length || 6;
+    const doneIdx = advanceIfCorrect && this.pinyinFeedback?.isCorrect
+      ? Math.min(total, this.pinyinIdx + 1)
+      : this.pinyinIdx;
+    const grade = this.app.getActiveGrade?.() || 'grade2';
+    if (doneIdx > 0 && doneIdx < total) {
+      this.app.economy.savePinyinDraft(grade, {
+        drillId: this.pinyinDrill.id,
+        drillTitle: this.pinyinDrill.title,
+        idx: doneIdx,
+        total,
+        results: this._pinyinResults,
+      });
+    }
+    return doneIdx;
+  }
+
   async openPinyinHub(drillId = null, targetItemId = null) {
     this.subject = 'pinyin';
+    const grade = this.app.getActiveGrade?.() || 'grade2';
     const summary = this._getPinyinSummary();
-    const chosenId = drillId || summary.recommendedNextDrill?.id || summary.nextDrillId || summary.drills[0]?.id;
+    const draft = !drillId && !targetItemId ? this.app.economy.getPinyinDraft(grade) : null;
+    const chosenId = drillId || draft?.drillId || summary.recommendedNextDrill?.id || summary.nextDrillId || summary.drills[0]?.id;
     this.pinyinDrill = this._getPinyinDrill(chosenId);
-    const targetIdx = targetItemId
-      ? Math.max(0, (this.pinyinDrill?.items || []).findIndex((it) => it.id === targetItemId))
-      : 0;
+    const totalItems = (this.pinyinDrill?.items || []).length || 6;
+    let targetIdx = 0;
+    let restoredResults = {};
+    if (targetItemId) {
+      targetIdx = Math.max(0, (this.pinyinDrill?.items || []).findIndex((it) => it.id === targetItemId));
+    } else if (draft && draft.drillId === this.pinyinDrill?.id && draft.idx > 0 && draft.idx < totalItems) {
+      targetIdx = draft.idx;
+      restoredResults = { ...(draft.results || {}) };
+    }
     this.pinyinIdx = targetIdx;
-    this._pinyinResults = {};
+    this._pinyinResults = restoredResults;
     this._resetPinyinItem();
 
     await this.app.switchView('mission');
     await this.app.worlds.mission.prepareSubject('pinyin');
     this.app.worlds.mission.activate();
     this.renderPinyinForge();
+    if (draft && targetIdx > 0 && !targetItemId) {
+      this.app.showToast(`💾 已续接上次拼音进度：${this.pinyinDrill.title}（第 ${targetIdx + 1}/${totalItems} 字）`, 2200);
+    }
   }
 
   _resetPinyinItem() {
@@ -625,8 +763,34 @@ export class MissionController {
     `;
 
     this.panel.querySelector('#py-exit')?.addEventListener('click', () => {
+      const total = (this.pinyinDrill?.items || []).length || 6;
+      const finishedLast = Boolean(this.pinyinFeedback?.isCorrect && this.pinyinIdx + 1 >= total);
       this.panel.classList.remove('pinyin-compact');
+      if (finishedLast) {
+        if (this._isGrade4Pinyin()) {
+          claimGrade4PinyinReward(this.pinyinDrill.id);
+        } else {
+          this.app.store.claimPinyinDrillReward(this.pinyinDrill.id);
+          this.app.growth.syncFromStore(this.app.store);
+        }
+        this.app.economy.clearPinyinDraft(this.app.getActiveGrade());
+        const eco = this.app.economy.awardPinyinDrill(this.pinyinDrill.id);
+        this.app.refreshHud();
+        this.app.switchView('island');
+        this.app.showToast(
+          eco.claimed
+            ? `🔥 「${this.pinyinDrill.title}」已完成！收获 ⭐+${eco.starsAdded} 🧱+${eco.coinsAdded}`
+            : `🔥 「${this.pinyinDrill.title}」已完成并保存！`,
+          2600
+        );
+        return;
+      }
+      const savedCount = this._savePinyinProgress(true);
+      this.app.refreshHud();
       this.app.switchView('island');
+      if (savedCount > 0) {
+        this.app.showToast(`💾 拼音进度已保存（当前组 ${savedCount}/${total} 字），回来接着拼！`, 2200);
+      }
     });
     this.panel.querySelector('#py-speak')?.addEventListener('click', () => {
       this.app.sound.speak(`${item.wordContext}，${item.hanzi}`, { lang: 'zh-CN' });
@@ -715,6 +879,7 @@ export class MissionController {
         this.app.worlds.mission.updatePinyinSlotLabel(2, ['ˉ', 'ˊ', 'ˇ', 'ˋ'][this.pinyinPick.tone - 1], true);
         this.app.worlds.mission.playHitCelebration(2);
         this.app.showCheerBanner(HIT_CHEERS.pinyin);
+        this._savePinyinProgress(true);
       } else {
         this._pinyinHadWrongOnWord = true;
         this.app.economy.recordStudyAttempt({ isCorrect: false, isFirstTry: false });
@@ -744,6 +909,7 @@ export class MissionController {
           this.app.store.claimPinyinDrillReward(this.pinyinDrill.id);
           this.app.growth.syncFromStore(this.app.store);
         }
+        this.app.economy.clearPinyinDraft(this.app.getActiveGrade());
         const eco = this.app.economy.awardPinyinDrill(this.pinyinDrill.id);
         this.app.refreshHud();
         this.app.sound.playVictory();

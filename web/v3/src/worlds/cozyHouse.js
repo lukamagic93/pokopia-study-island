@@ -98,6 +98,8 @@ export class CozyHouseWorld {
 
     this.allies = [];
     this.hearts = [];
+    this.trophyMeshes = new Map(); // boxId -> { group, baseY, bounceTimer, box }
+    this._collectedBoxes = [];
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2();
     this.factIdx = 0;
@@ -446,6 +448,9 @@ export class CozyHouseWorld {
     picBg.position.set(-4.91, 2.52, -0.4);
     this.group.add(picFrame, picBg);
 
+    // Permanent Sunlit 3D Blind-Box Collector Showcase mounted prominently on right-back wall (impossible to miss!)
+    this._buildBlindBoxShowcase();
+
     // Invisible click plane for zero-clipping grid furniture placement
     this.floorCollider = new THREE.Mesh(
       new THREE.PlaneGeometry(9.6, 7.6),
@@ -591,31 +596,263 @@ export class CozyHouseWorld {
     }
   }
 
+  _buildBlindBoxShowcase() {
+    const sx = 3.15;
+    const sy = 2.56;
+    const sz = -3.92;
+    const showcase = new THREE.Group();
+    showcase.position.set(sx, sy, sz);
+
+    // Outer honey-oak museum frame
+    const frameMat = new THREE.MeshStandardMaterial({ color: 0xd49653, roughness: 0.52 });
+    const backMat = new THREE.MeshStandardMaterial({ color: 0xfff8e8, roughness: 0.8 });
+    const backBoard = new THREE.Mesh(new THREE.BoxGeometry(2.96, 1.88, 0.08), backMat);
+    showcase.add(backBoard);
+
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(3.08, 0.12, 0.16), frameMat);
+    topBar.position.set(0, 0.96, 0.04);
+    const botBar = new THREE.Mesh(new THREE.BoxGeometry(3.08, 0.12, 0.24), frameMat);
+    botBar.position.set(0, -0.94, 0.08);
+    const midLedge = new THREE.Mesh(new THREE.BoxGeometry(2.94, 0.08, 0.24), frameMat);
+    midLedge.position.set(0, -0.10, 0.08);
+    const leftBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.98, 0.16), frameMat);
+    leftBar.position.set(-1.49, 0.01, 0.04);
+    const rightBar = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.98, 0.16), frameMat);
+    rightBar.position.set(1.49, 0.01, 0.04);
+    showcase.add(topBar, botBar, midLedge, leftBar, rightBar);
+
+    // Cute header plaque ("✨ 盲盒手办展示柜")
+    const hc = document.createElement('canvas');
+    hc.width = 512;
+    hc.height = 84;
+    const hctx = hc.getContext('2d');
+    const hg = hctx.createLinearGradient(0, 0, 512, 0);
+    hg.addColorStop(0, '#FFE169');
+    hg.addColorStop(1, '#FFB32C');
+    hctx.fillStyle = hg;
+    hctx.beginPath();
+    hctx.roundRect(6, 6, 500, 72, 24);
+    hctx.fill();
+    hctx.lineWidth = 4;
+    hctx.strokeStyle = '#C67408';
+    hctx.stroke();
+    hctx.fillStyle = '#4F2400';
+    hctx.font = 'bold 34px "PingFang SC", "Microsoft YaHei", sans-serif';
+    hctx.textAlign = 'center';
+    hctx.textBaseline = 'middle';
+    hctx.fillText('✨ 盲盒手办展示柜 ✨', 256, 44);
+    const hTex = new THREE.CanvasTexture(hc);
+    hTex.colorSpace = THREE.SRGBColorSpace;
+    const headerPlaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.78, 0.30),
+      new THREE.MeshBasicMaterial({ map: hTex, transparent: true })
+    );
+    headerPlaque.position.set(0, 0.78, 0.06);
+    showcase.add(headerPlaque);
+
+    this._showcaseOrigin = new THREE.Vector3(sx, sy, sz);
+    this.group.add(showcase);
+  }
+
+  _makeBlindBoxCardTexture(box, onReady) {
+    const cv = document.createElement('canvas');
+    cv.width = 256;
+    cv.height = 304;
+    const ctx = cv.getContext('2d');
+
+    const drawCard = (imgEl) => {
+      const rarityColors = {
+        SSR: { bg: '#FFF4C2', border: '#F59E0B', pill: '#E8580E' },
+        SR:  { bg: '#F4ECFF', border: '#9333EA', pill: '#7E22CE' },
+        R:   { bg: '#E8F6FF', border: '#0EA5E9', pill: '#0284C7' },
+      };
+      const pal = rarityColors[box.rarity] || rarityColors.SSR;
+
+      ctx.clearRect(0, 0, 256, 304);
+      ctx.fillStyle = pal.bg;
+      ctx.beginPath();
+      ctx.roundRect(6, 6, 244, 292, 22);
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = pal.border;
+      ctx.stroke();
+
+      // Artwork frame
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(18, 18, 220, 214, 16);
+      ctx.clip();
+      if (imgEl) {
+        ctx.drawImage(imgEl, 18, 18, 220, 214);
+      } else {
+        ctx.fillStyle = '#FFECC2';
+        ctx.fillRect(18, 18, 220, 214);
+        ctx.font = '96px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(box.icon || '🎁', 128, 126);
+      }
+      ctx.restore();
+
+      // Rarity badge pill top-right
+      ctx.fillStyle = pal.pill;
+      ctx.beginPath();
+      ctx.roundRect(166, 24, 66, 30, 14);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(box.rarity || 'SSR', 199, 40);
+
+      // Figurine Chinese alias at bottom
+      ctx.fillStyle = '#4A2600';
+      ctx.font = 'bold 23px "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const label = (box.alias || box.name || '神秘手办').slice(0, 8);
+      ctx.fillText(label, 128, 266);
+
+      tex.needsUpdate = true;
+      onReady?.();
+    };
+
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    drawCard(null);
+
+    if (box.img) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => drawCard(img);
+      img.src = box.img;
+    }
+    return tex;
+  }
+
+  _makeMysterySlotTexture() {
+    if (this._mysteryTex) return this._mysteryTex;
+    const cv = document.createElement('canvas');
+    cv.width = 128;
+    cv.height = 152;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#F5E8D0';
+    ctx.beginPath();
+    ctx.roundRect(6, 6, 116, 140, 16);
+    ctx.fill();
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#D1B38A';
+    ctx.stroke();
+    ctx.fillStyle = '#B8956A';
+    ctx.font = 'bold 54px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', 64, 72);
+    ctx.font = 'bold 16px "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.fillText('待解锁', 64, 124);
+    this._mysteryTex = new THREE.CanvasTexture(cv);
+    this._mysteryTex.colorSpace = THREE.SRGBColorSpace;
+    return this._mysteryTex;
+  }
+
   /**
-   * Automatically display glowing 3D collectible mini-trophies on the wooden display shelf for unlocked blind-boxes!
+   * Automatically display authentic, clickable 3D Pop-Mart blind-box figurine cards on the Cozy House Showcase!
    */
-  syncBlindBoxTrophies(unlockedCount = 0) {
+  syncBlindBoxTrophies(collectedBoxes = []) {
     while (this.trophyGroup.children.length > 0) {
       this.trophyGroup.remove(this.trophyGroup.children[0]);
     }
-    const shelf = this.placedItems.find((p) => p.id === 'wood_shelf');
-    if (!shelf || unlockedCount <= 0) return;
-    const palette = [0xffc833, 0xff7aa8, 0x4cc4ff, 0x56d88b, 0xb88eff, 0xff8a3d, 0x45dfd0, 0xffe46b];
-    const n = Math.min(8, unlockedCount);
-    for (let i = 0; i < n; i++) {
+    this.trophyMeshes.clear();
+
+    const list = Array.isArray(collectedBoxes) ? collectedBoxes : [];
+    this._collectedBoxes = list;
+    const origin = this._showcaseOrigin || new THREE.Vector3(3.15, 2.56, -3.92);
+
+    // 8 display slots: 2 rows × 4 columns on the sunlit wall showcase!
+    const colXs = [-1.02, -0.34, 0.34, 1.02];
+    const rowYs = [0.27, -0.54]; // upper shelf, lower shelf
+
+    for (let i = 0; i < 8; i++) {
       const row = Math.floor(i / 4);
       const col = i % 4;
-      const gem = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.11, 0),
+      const px = origin.x + colXs[col];
+      const py = origin.y + rowYs[row];
+      const pz = origin.z + 0.14;
+
+      const box = list[i];
+      if (!box) {
+        // Subtle empty mystery collector slot so kids see where future blind boxes go!
+        const slotMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.50, 0.60),
+          new THREE.MeshBasicMaterial({ map: this._makeMysterySlotTexture(), transparent: true, opacity: 0.72 })
+        );
+        slotMesh.position.set(px, py, pz - 0.05);
+        this.trophyGroup.add(slotMesh);
+        continue;
+      }
+
+      const cardGroup = new THREE.Group();
+      cardGroup.position.set(px, py, pz);
+
+      const rarityHex = box.rarity === 'SR' ? 0x9333ea : box.rarity === 'R' ? 0x0ea5e9 : 0xf59e0b;
+      // Glowing miniature trophy pedestal
+      const pedestal = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.28, 0.08, 16),
         new THREE.MeshStandardMaterial({
-          color: palette[i % palette.length],
-          emissive: palette[i % palette.length],
-          emissiveIntensity: 0.45,
-          roughness: 0.25,
+          color: rarityHex,
+          emissive: rarityHex,
+          emissiveIntensity: 0.28,
+          roughness: 0.3,
         })
       );
-      gem.position.set(shelf.gx - 0.36 + col * 0.24, 0.56 + row * 0.42, shelf.gz + 0.08);
-      this.trophyGroup.add(gem);
+      pedestal.position.set(0, -0.31, 0.02);
+      cardGroup.add(pedestal);
+
+      // Thick acrylic standee body + Pop-Mart artwork front face!
+      const acrylicBox = new THREE.Mesh(
+        new THREE.BoxGeometry(0.56, 0.66, 0.05),
+        new THREE.MeshStandardMaterial({ color: 0xfff8e6, roughness: 0.35 })
+      );
+      cardGroup.add(acrylicBox);
+
+      const cardTex = this._makeBlindBoxCardTexture(box);
+      const frontFace = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.55, 0.65),
+        new THREE.MeshBasicMaterial({ map: cardTex, transparent: true })
+      );
+      frontFace.position.z = 0.03;
+      cardGroup.add(frontFace);
+
+      // Raycast metadata for interactive tapping!
+      cardGroup.traverse((child) => {
+        if (child.isMesh) child.userData.blindBoxItem = box;
+      });
+      this.trophyGroup.add(cardGroup);
+      this.trophyMeshes.set(box.id, { group: cardGroup, baseY: py, bounceTimer: 0, box });
+    }
+  }
+
+  /**
+   * Focus Cozy House camera directly onto the 3D Blind-Box Showcase & bounce the requested figurine!
+   */
+  focusOnBlindBoxShowcase(highlightBoxId = null) {
+    this.engine.camera.position.set(4.4, 4.8, 3.5);
+    if (this.controls) {
+      this.controls.target.set(2.8, 2.2, -3.0);
+      this.controls.update();
+    } else {
+      this.engine.setCameraTarget([4.4, 4.8, 3.5], [2.8, 2.2, -3.0]);
+    }
+    const targetEntry = (highlightBoxId && this.trophyMeshes.get(highlightBoxId))
+      || [...this.trophyMeshes.values()][0]
+      || null;
+    if (targetEntry) {
+      targetEntry.bounceTimer = 1.6;
+      const wp = new THREE.Vector3();
+      targetEntry.group.getWorldPosition(wp);
+      this._spawnHearts(wp.clone().add(new THREE.Vector3(0, -0.8, 0.3)));
+      this.sound.playHeart();
     }
   }
 
@@ -846,7 +1083,23 @@ export class CozyHouseWorld {
         }
       }
 
-      // 2. Tap an ally -> hop, emit 3D pink hearts & share a grade-appropriate fun fact!
+      // 2. Tap a 3D Blind-Box Figurine on the wall showcase -> bounce, emit hearts & share its collectible quote!
+      const trophyHits = this.raycaster.intersectObjects(this.trophyGroup.children, true);
+      if (trophyHits.length > 0) {
+        const box = trophyHits[0].object.userData?.blindBoxItem;
+        if (box) {
+          const entry = this.trophyMeshes.get(box.id);
+          if (entry) entry.bounceTimer = 1.4;
+          const wp = new THREE.Vector3();
+          trophyHits[0].object.getWorldPosition(wp);
+          this.sound.playHeart();
+          this._spawnHearts(wp.clone().add(new THREE.Vector3(0, -0.8, 0.25)));
+          this.callbacks.onBlindBoxTap?.(box);
+          return;
+        }
+      }
+
+      // 3. Tap an ally -> hop, emit 3D pink hearts & share a grade-appropriate fun fact!
       const allyHits = this.raycaster.intersectObjects(this.allies.map((a) => a.hit), false);
       if (allyHits.length > 0) {
         const idx = allyHits[0].object.userData.allyIdx;
@@ -968,6 +1221,20 @@ export class CozyHouseWorld {
         a.inst.playAnim('Idle', true, 0.2);
       }
       a.inst.update(dt);
+    }
+
+    // Gentle bounce/shimmer animation on showcased 3D Blind-Box figurines!
+    for (const entry of this.trophyMeshes.values()) {
+      if (entry.bounceTimer > 0) {
+        entry.bounceTimer = Math.max(0, entry.bounceTimer - dt);
+        const hop = Math.abs(Math.sin(entry.bounceTimer * 9.5)) * 0.16;
+        entry.group.position.y = entry.baseY + hop;
+        const sc = 1 + Math.sin(entry.bounceTimer * 9.5) * 0.08;
+        entry.group.scale.setScalar(Math.max(1, sc));
+      } else {
+        entry.group.position.y = entry.baseY;
+        entry.group.scale.setScalar(1);
+      }
     }
 
     // Floating 3D pink hearts

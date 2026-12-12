@@ -1803,6 +1803,32 @@ body.view-island .toast-banner {
   justify-content: space-between;
   gap: 4px;
 }
+.trophy-dock-card {
+  cursor: pointer;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 6px;
+  border-radius: 15px;
+  border: 2px solid #eab34d;
+  border-bottom: 4px solid #c78618;
+  background: linear-gradient(180deg, #fffdf5, #fff1c9);
+  color: var(--ink);
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+.trophy-dock-card:hover {
+  transform: translateY(-2px);
+  filter: brightness(1.03);
+}
+.trophy-dock-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: cover;
+  border: 2px solid #f5b427;
+  display: block;
+}
 
 /* Visual Question Step Progress Dots & Mistake Notebook Dashboard */
 .step-progress-row {

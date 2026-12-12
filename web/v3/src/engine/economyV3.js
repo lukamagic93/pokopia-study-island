@@ -123,6 +123,18 @@ export const HOUSE_THEME_CATALOG = [
   },
 ];
 
+// Single source of truth for Pokopia V3 blind-box figurines across Growth Center & Cozy House 3D Showcase!
+export const V3_BOX_THEME = {
+  box_duck_hero:       { icon: '🦆', alias: '反差萌战术小黄鸭', img: '../assets/v3/ui/box_duck_hero.jpg' },
+  box_capy_orange:     { icon: '🦫', alias: '顶橘子卡皮巴拉',   img: '../assets/v3/ui/box_capy_orange.jpg' },
+  box_penguin_scout:   { icon: '🐧', alias: '企鹅领航员',       img: '../assets/v3/ui/box_penguin_scout.jpg' },
+  box_pigeon_post:     { icon: '🕊️', alias: '信鸽小邮差',       img: '../assets/v3/ui/box_pigeon_post.jpg' },
+  box_golden_question: { icon: '🌸', alias: '黄金问号软陶砖',   img: '../assets/v3/ui/box_golden_question.jpg' },
+  box_emerald_pipe:    { icon: '🗼', alias: '抹茶翠绿大水管',   img: '../assets/v3/ui/box_emerald_pipe.jpg' },
+  box_sparkle_chest:   { icon: '📦', alias: '星光橡木宝箱',     img: '../assets/v3/ui/box_sparkle_chest.jpg' },
+  box_jelly_slime:     { icon: '✨', alias: '果冻护盾小怪',     img: '../assets/v3/ui/box_jelly_slime.jpg' },
+};
+
 function todayStr() {
   const d = new Date();
   const y = d.getFullYear();
@@ -162,6 +174,7 @@ export class EconomyV3 {
             dailyFirstTryCorrect: Number(parsed.dailyFirstTryCorrect) || 0,
             dailyWrongCount: Number(parsed.dailyWrongCount) || 0,
             pinyinMistakes: parsed.pinyinMistakes && typeof parsed.pinyinMistakes === 'object' ? parsed.pinyinMistakes : {},
+            pinyinDrafts: parsed.pinyinDrafts && typeof parsed.pinyinDrafts === 'object' ? parsed.pinyinDrafts : {},
           };
         }
       }
@@ -189,6 +202,7 @@ export class EconomyV3 {
       dailyFirstTryCorrect: 0,
       dailyWrongCount: 0,
       pinyinMistakes: {},
+      pinyinDrafts: {},
     };
     this._save(init);
     return init;
@@ -270,6 +284,35 @@ export class EconomyV3 {
     return Object.values(map)
       .filter((m) => m && m.grade === grade && (includeResolved || !m.resolved))
       .sort((a, b) => (b.wrongCount || 1) - (a.wrongCount || 1) || (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  savePinyinDraft(grade = 'grade2', draft) {
+    if (!draft?.drillId) return;
+    if (!this.state.pinyinDrafts || typeof this.state.pinyinDrafts !== 'object') {
+      this.state.pinyinDrafts = {};
+    }
+    this.state.pinyinDrafts[grade] = {
+      drillId: draft.drillId,
+      drillTitle: draft.drillTitle || '拼音特训',
+      idx: Math.max(0, Number(draft.idx) || 0),
+      total: Math.max(1, Number(draft.total) || 6),
+      results: draft.results && typeof draft.results === 'object' ? { ...draft.results } : {},
+      updatedAt: Date.now(),
+    };
+    this._save();
+  }
+
+  getPinyinDraft(grade = 'grade2') {
+    const d = this.state.pinyinDrafts?.[grade];
+    if (!d || !d.drillId || d.idx <= 0) return null;
+    return { ...d, results: { ...(d.results || {}) } };
+  }
+
+  clearPinyinDraft(grade = 'grade2') {
+    if (this.state.pinyinDrafts && this.state.pinyinDrafts[grade]) {
+      delete this.state.pinyinDrafts[grade];
+      this._save();
+    }
   }
 
   getWallet() {

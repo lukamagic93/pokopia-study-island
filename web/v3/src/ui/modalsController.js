@@ -6,21 +6,9 @@
  * - Gentle 20-Minute Eye-Rest Countdown Card
  */
 
-import { PARENT_DIFFICULTY_MODES } from '../engine/economyV3.js';
+import { PARENT_DIFFICULTY_MODES, V3_BOX_THEME } from '../engine/economyV3.js';
 
 const { constants, content } = window.BlockAgentEngine;
-
-// V3 Pokopia Island themed figurine display mapping (aligned with real growthHub BLIND_BOX_COLLECTION IDs + Pop-Mart art!)
-const V3_BOX_THEME = {
-  box_duck_hero:       { icon: '🦆', alias: '反差萌战术小黄鸭', img: '../assets/v3/ui/box_duck_hero.jpg' },
-  box_capy_orange:     { icon: '🦫', alias: '顶橘子卡皮巴拉',   img: '../assets/v3/ui/box_capy_orange.jpg' },
-  box_penguin_scout:   { icon: '🐧', alias: '企鹅领航员',       img: '../assets/v3/ui/box_penguin_scout.jpg' },
-  box_pigeon_post:     { icon: '🕊️', alias: '信鸽小邮差',       img: '../assets/v3/ui/box_pigeon_post.jpg' },
-  box_golden_question: { icon: '🌸', alias: '黄金问号软陶砖',   img: '../assets/v3/ui/box_golden_question.jpg' },
-  box_emerald_pipe:    { icon: '🗼', alias: '抹茶翠绿大水管',   img: '../assets/v3/ui/box_emerald_pipe.jpg' },
-  box_sparkle_chest:   { icon: '📦', alias: '星光橡木宝箱',     img: '../assets/v3/ui/box_sparkle_chest.jpg' },
-  box_jelly_slime:     { icon: '✨', alias: '果冻护盾小怪',     img: '../assets/v3/ui/box_jelly_slime.jpg' },
-};
 
 const BADGE_SVG_MAP = {
   badge_first_mission:      '../assets/v3/ui/badge_first_mission.svg',
@@ -177,8 +165,8 @@ export class ModalsController {
     const activeGrade = this.app.getActiveGrade?.() || 'grade2';
     const gradeLabel = activeGrade === 'grade4' ? '🚀 四年级上册' : '🎒 二年级上册';
 
-    // Keep Cozy House 3D trophy shelf in sync whenever growth center opens!
-    this.app.worlds.house?.syncBlindBoxTrophies?.(archive.collectedBoxCount || 0);
+    // Keep Cozy House 3D trophy showcase in sync whenever growth center opens!
+    this.app.worlds.house?.syncBlindBoxTrophies?.(this.app.getCollectedBlindBoxes());
 
     this.card.innerHTML = `
       <div class="modal-header">
@@ -250,10 +238,10 @@ export class ModalsController {
                      <span class="mission-badge" style="background:#16a35e;color:#fff;">${opened.isNew ? '🆕 解锁全新手办！' : '✨ 再次抽中收藏！'}</span>
                    </div>
                    <strong style="display:block;font-size:19px;margin:4px 0 2px;">🎉 恭喜拆出：${opened.theme.alias}</strong>
-                   <div style="font-size:13.5px;color:var(--ink-soft);font-weight:700;">「${opened.box.quote || '已自动陈列到温馨小屋原木架上啦！'}」</div>
+                   <div style="font-size:13.5px;color:var(--ink-soft);font-weight:700;">「${opened.box.quote || '已自动陈列到温馨小屋右后墙的金色盲盒展示柜上啦！'}」</div>
                  </div>
                </div>
-               <button class="action-btn gold" id="btn-view-in-house">🏠 去小屋看陈列</button>
+               <button class="action-btn gold" id="btn-view-in-house">🏠 去小屋展示柜看它</button>
              </div>`
           : ''
       }
@@ -299,7 +287,8 @@ export class ModalsController {
                   <span class="mission-badge box-rarity-pill">${b.rarity}${b.count > 1 ? ` ×${b.count}` : ''}</span>
                 </div>
                 <strong style="display:block;margin:8px 0 3px;font-size:15px;">${b.collected ? theme.alias : '神秘盲盒款'}</strong>
-                <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '集章拆盲盒即可解锁手办并陈列到温馨小屋~'}</p>
+                <p style="font-size:12px;color:var(--ink-soft);margin:0;">${b.collected ? b.quote : '集章拆盲盒即可解锁手办并陈列到温馨小屋展示柜~'}</p>
+                ${b.collected ? `<button class="action-btn secondary" data-view-box="${b.id}" style="margin-top:8px;min-height:34px;padding:4px 10px;font-size:12.5px;width:100%;">🏠 去小屋展示柜看它</button>` : ''}
               </div>`;
           })
           .join('')}
@@ -313,7 +302,7 @@ export class ModalsController {
         this._lastOpenedBox = { box, theme, isNew: Boolean(res.isNew) };
         this.app.sound.playVictory();
         this.app.refreshHud();
-        this.app.worlds.house?.syncBlindBoxTrophies?.(this.app.growth.getGrowthArchive().collectedBoxCount || 0);
+        this.app.worlds.house?.syncBlindBoxTrophies?.(this.app.getCollectedBlindBoxes());
         this.app.showCheerBanner(`🎉 拆出【${box.rarity || 'SSR'}】${theme.icon} ${theme.alias}！`, 2800);
         this._renderHub('archive');
       } else {
@@ -322,8 +311,16 @@ export class ModalsController {
       }
     });
     body.querySelector('#btn-view-in-house')?.addEventListener('click', () => {
+      const bid = opened?.box?.id || null;
       this.close();
-      this.app.switchView('house');
+      this.app.switchView('house', { focusBoxId: bid });
+    });
+    body.querySelectorAll('[data-view-box]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const bid = b.dataset.viewBox;
+        this.close();
+        this.app.switchView('house', { focusBoxId: bid });
+      });
     });
     body.querySelector('#btn-go-earn-box')?.addEventListener('click', () => {
       const nextRec = this.app._getNextRecommendedSubject?.();
@@ -671,6 +668,7 @@ export class ModalsController {
     const cards = this.app.store.getHomeCards();
     const cardMap = new Map(cards.map((c) => [c.subject, c]));
     const py = this.app.getActivePinyinSummary?.() || this.app.store.getPinyinSummary();
+    const pyDraft = this.app.economy.getPinyinDraft(this.app.getActiveGrade?.() || 'grade2');
     const pyDone = (py.completedDrillIds || []).length;
     const pyTotal = py.totalDrills || 8;
 
@@ -690,9 +688,14 @@ export class ModalsController {
       const done = cur >= tot;
       if (done) doneStations += 1;
       const errCnt = countsBySubject[s] || 0;
-      const progTxt = done ? '✅ 已通关' : `${cur}/${tot}${s === 'pinyin' ? '组' : '题'}`;
+      const hasDraft = s === 'pinyin' && Boolean(pyDraft);
+      const progTxt = done
+        ? '✅ 已通关'
+        : hasDraft
+          ? `${cur}/${tot}组·${pyDraft.idx}/${pyDraft.total}字`
+          : `${cur}/${tot}${s === 'pinyin' ? '组' : '题'}`;
       return `
-        <button class="mk-subj-pill ${done ? 'is-done' : cur > 0 ? 'is-active' : ''}" data-jump-subj="${s}" title="点击直接前往${ui.name}">
+        <button class="mk-subj-pill ${done ? 'is-done' : (cur > 0 || hasDraft) ? 'is-active' : ''}" data-jump-subj="${s}" title="点击直接前往${ui.name}">
           <span>${ui.icon} ${ui.name}</span>
           <strong>${progTxt}</strong>
           ${errCnt > 0 ? `<small class="mk-subj-err">错${errCnt}</small>` : ''}
